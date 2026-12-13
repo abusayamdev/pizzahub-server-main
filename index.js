@@ -1,15 +1,19 @@
 import express from "express";
 import cors from "cors";
 import "dotenv/config";
-import { MongoClient, ObjectId } from "mongodb";
+import { MongoClient, ObjectId } from "mongodb"
+import Stripe from "stripe";
 
 const app = express();
 const port = process.env.PORT || 5000;
 const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
+const stripe = process.env.STRIPE_SECRET_KEY
+  ? new Stripe(process.env.STRIPE_SECRET_KEY)
+  : null;
+
 // middleware
 app.use(cors({ origin: clientUrl }));
-app.use(express.json());
 
 // Better Auth stores its user in the singular "user" collection.
 // Business collections follow the same naming idea.
@@ -44,6 +48,78 @@ if (connectedClient) {
   collections.orders = database.collection("orders");
   collections.transactions = database.collection("transactions");
 }
+
+// Stripe webhook — registered before express.json() because signature
+// verification needs the raw request body. This is the only place that
+// activates Premium; the browser success page never does.
+app.post(
+  "/stripe-webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!stripe || !webhookSecret) {
+      return res
+        .status(500)
+        .send({ message: "Stripe webhook is not configured" });
+    }
+
+    let event;
+    try {
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        req.headers["stripe-signature"],
+        webhookSecret
+      );
+    } catch (err) {
+      console.error("Webhook signature verification failed:", err.message);
+      return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    try {
+      if (event.type === "checkout.session.completed") {
+        const checkoutSession = event.data.object;
+        const vendorId = checkoutSession.metadata?.vendorId;
+
+        if (checkoutSession.payment_status === "paid" && vendorId) {
+          const existing = await collections.transactions.findOne({
+            stripeSessionId: checkoutSession.id,
+          });
+
+          if (!existing) {
+            await collections.transactions.insertOne({
+              vendorId,
+              plan: "premium",
+              amount: (checkoutSession.amount_total ?? 0) / 100,
+              currency: checkoutSession.currency ?? "usd",
+              stripeSessionId: checkoutSession.id,
+              stripeSubscriptionId: checkoutSession.subscription ?? null,
+              status: checkoutSession.payment_status,
+              createdAt: new Date(),
+            });
+
+            await collections.users.updateOne(
+              { _id: new ObjectId(vendorId) },
+              {
+                $set: {
+                  subscriptionPlan: "premium",
+                  subscriptionExpiresAt: new Date(
+                    Date.now() + 30 * 24 * 60 * 60 * 1000
+                  ),
+                },
+              }
+            );
+          }
+        }
+      }
+      res.send({ received: true });
+    } catch (err) {
+      console.error("Webhook handler failed:", err);
+      res.status(500).send({ message: "Webhook handler failed" });
+    }
+  }
+);
+
+app.use(express.json());
 
 // Verifies the Better Auth session token sent by the client, then loads
 // the logged-in user onto req.user. Use it before any protected route.
@@ -1109,6 +1185,66 @@ app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => 
     } catch (err) {
         console.error("Get admin stats failed:", err)
         res.status(500).send({ message: "Could not load stats. Please try again." })
+    }
+})
+
+// payments related apis
+
+// Vendor only: start a Premium checkout. The vendor id comes from
+// the token, so nobody can create a session for another vendor.
+app.post(
+    "/payments/create-checkout-session",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            if (!stripe || !process.env.STRIPE_PREMIUM_PRICE_ID) {
+                return res.status(500).send({
+                    message: "Premium checkout is not configured on the server.",
+                })
+            }
+
+            if (isPremiumActive(req.user)) {
+                return res.status(400).send({
+                    message: "You already have an active Premium subscription.",
+                })
+            }
+
+            const checkoutSession = await stripe.checkout.sessions.create({
+                mode: "payment",
+                line_items: [
+                    {
+                        price: process.env.STRIPE_PREMIUM_PRICE_ID,
+                        quantity: 1,
+                    },
+                ],
+                customer_email: req.user.email,
+                metadata: { vendorId: req.user._id.toString() },
+                success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+                cancel_url: `${clientUrl}/payment/cancel`,
+            })
+
+            res.send({ url: checkoutSession.url })
+        } catch (err) {
+            console.error("Create checkout session failed:", err)
+            res.status(500).send({
+                message: "Could not start checkout. Please try again.",
+            })
+        }
+    }
+)
+
+// Admin only: all subscription transactions, newest first.
+app.get("/transactions", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const cursor = collections.transactions.find({}).sort({ createdAt: -1 })
+        const transactions = await cursor.toArray()
+        res.send(await withVendorInfo(transactions))
+    } catch (err) {
+        console.error("Get transactions failed:", err)
+        res.status(500).send({
+            message: "Could not load transactions. Please try again.",
+        })
     }
 })
 
