@@ -842,6 +842,145 @@ app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
     }
 })
 
+async function withOrderDetails(orders) {
+    const itemCache = new Map()
+    const userCache = new Map()
+
+    const getUser = async (id) => {
+        if (!userCache.has(id)) {
+            let user = null
+            if (ObjectId.isValid(id)) {
+                const found = await collections.users.findOne(
+                    { _id: new ObjectId(id) },
+                    { projection: { name: 1, email: 1, image: 1, businessName: 1 } }
+                )
+                if (found) {
+                    user = {
+                        name: found.name,
+                        email: found.email,
+                        image: found.image,
+                        businessName: found.businessName,
+                    }
+                }
+            }
+            userCache.set(id, user)
+        }
+        return userCache.get(id)
+    }
+
+    return Promise.all(
+        orders.map(async (order) => {
+            if (!itemCache.has(order.itemId)) {
+                let item = null
+                if (ObjectId.isValid(order.itemId)) {
+                    const found = await collections.menuItems.findOne(
+                        { _id: new ObjectId(order.itemId) },
+                        { projection: { itemName: 1, images: 1, price: 1, category: 1 } }
+                    )
+                    if (found) {
+                        item = {
+                            itemName: found.itemName,
+                            images: found.images,
+                            price: found.price,
+                            category: found.category,
+                        }
+                    }
+                }
+                itemCache.set(order.itemId, item)
+            }
+
+            return {
+                ...order,
+                item: itemCache.get(order.itemId),
+                vendor: await getUser(order.vendorId),
+                customer: await getUser(order.customerId),
+            }
+        })
+    )
+}
+
+// Logged-in users see only their own orders: customers see orders
+// they placed, vendors see orders placed to them, admins see all.
+app.get("/orders", verifyToken, async (req, res) => {
+    try {
+        const { status } = req.query
+        if (status && !["pending", "accepted", "rejected", "cancelled"].includes(status)) {
+            return res.status(400).send({ message: "Invalid status" })
+        }
+
+        const query = {}
+        if (req.user.role === "customer") {
+            query.customerId = req.user._id.toString()
+        } else if (req.user.role === "vendor") {
+            query.vendorId = req.user._id.toString()
+        }
+        if (status) query.status = status
+
+        const cursor = collections.orders.find(query).sort({ createdAt: -1 })
+        const orders = await cursor.toArray()
+        res.send(await withOrderDetails(orders))
+    } catch (err) {
+        console.error("Get orders failed:", err)
+        res.status(500).send({ message: "Could not load orders. Please try again." })
+    }
+})
+
+// Status changes by role: customers can only cancel a pending order,
+// vendors can only accept/reject a pending order of theirs.
+app.patch("/orders/:id/status", verifyToken, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid order id" })
+        }
+
+        const { status } = req.body ?? {}
+        if (!["pending", "accepted", "rejected", "cancelled"].includes(status)) {
+            return res.status(400).send({ message: "Invalid status" })
+        }
+
+        const order = await collections.orders.findOne({ _id: new ObjectId(id) })
+        if (!order) {
+            return res.status(404).send({ message: "Order not found" })
+        }
+
+        const userId = req.user._id.toString()
+
+        if (req.user.role === "customer") {
+            if (order.customerId !== userId) {
+                return res.status(403).send({ message: "Forbidden" })
+            }
+            if (status !== "cancelled") {
+                return res.status(400).send({ message: "Customers can only cancel their order" })
+            }
+            if (order.status !== "pending") {
+                return res.status(400).send({ message: "Only pending orders can be cancelled" })
+            }
+        } else if (req.user.role === "vendor") {
+            if (order.vendorId !== userId) {
+                return res.status(403).send({ message: "Forbidden" })
+            }
+            if (!["accepted", "rejected"].includes(status)) {
+                return res.status(400).send({ message: "Vendors can only accept or reject an order" })
+            }
+            if (order.status !== "pending") {
+                return res.status(400).send({ message: "This order was already handled" })
+            }
+        } else {
+            return res.status(403).send({ message: "Forbidden" })
+        }
+
+        const result = await collections.orders.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { status } }
+        )
+        res.send(result)
+    } catch (err) {
+        console.error("Update order status failed:", err)
+        res.status(500).send({ message: "Could not update this order. Please try again." })
+    }
+})
+
 app.listen(port, () => {
   console.log(`PizzaHub server is running on port ${port}`);
 });
