@@ -779,205 +779,336 @@ app.delete(
 // Customer only: place an order for an approved item. Customer and
 // vendor ids come from the token and the item itself, never the body.
 app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
-    try {
-        const { itemId, deliveryDate, deliveryAddress, message } = req.body ?? {}
+  try {
+    const { itemId, deliveryDate, deliveryAddress, message } = req.body ?? {};
 
-        if (!itemId || !ObjectId.isValid(itemId)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
-        if (!deliveryDate || Number.isNaN(new Date(deliveryDate).getTime())) {
-            return res.status(400).send({ message: "A valid delivery date is required" })
-        }
-        const delivery = new Date(deliveryDate)
-        const today = new Date()
-        today.setHours(0, 0, 0, 0)
-        if (delivery < today) {
-            return res.status(400).send({ message: "Delivery date cannot be in the past" })
-        }
-        if (typeof deliveryAddress !== "string" || !deliveryAddress.trim()) {
-            return res.status(400).send({ message: "Delivery address is required" })
-        }
-        if (message !== undefined && typeof message !== "string") {
-            return res.status(400).send({ message: "Invalid message" })
-        }
-
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(itemId) })
-        if (!item || item.status !== "approved") {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
-
-        const customerId = req.user._id.toString()
-        if (item.vendorId === customerId) {
-            return res.status(403).send({ message: "You cannot order your own item" })
-        }
-
-        const duplicate = await collections.orders.findOne({
-            customerId,
-            itemId,
-            deliveryDate: delivery.toISOString(),
-            status: { $in: ["pending", "accepted"] },
-        })
-        if (duplicate) {
-            return res.status(409).send({
-                message: "You already have an active order for this item on this date.",
-            })
-        }
-
-        const order = {
-            itemId,
-            vendorId: item.vendorId,
-            customerId,
-            deliveryDate: delivery.toISOString(),
-            deliveryAddress: deliveryAddress.trim(),
-            message: message?.trim() ?? "",
-            status: "pending",
-            createdAt: new Date(),
-        }
-
-        const result = await collections.orders.insertOne(order)
-        res.send(result)
-    } catch (err) {
-        console.error("Create order failed:", err)
-        res.status(500).send({ message: "Could not place this order. Please try again." })
+    if (!itemId || !ObjectId.isValid(itemId)) {
+      return res.status(400).send({ message: "Invalid item id" });
     }
-})
+    if (!deliveryDate || Number.isNaN(new Date(deliveryDate).getTime())) {
+      return res
+        .status(400)
+        .send({ message: "A valid delivery date is required" });
+    }
+    const delivery = new Date(deliveryDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (delivery < today) {
+      return res
+        .status(400)
+        .send({ message: "Delivery date cannot be in the past" });
+    }
+    if (typeof deliveryAddress !== "string" || !deliveryAddress.trim()) {
+      return res.status(400).send({ message: "Delivery address is required" });
+    }
+    if (message !== undefined && typeof message !== "string") {
+      return res.status(400).send({ message: "Invalid message" });
+    }
+
+    const item = await collections.menuItems.findOne({
+      _id: new ObjectId(itemId),
+    });
+    if (!item || item.status !== "approved") {
+      return res.status(404).send({ message: "Menu item not found" });
+    }
+
+    const customerId = req.user._id.toString();
+    if (item.vendorId === customerId) {
+      return res
+        .status(403)
+        .send({ message: "You cannot order your own item" });
+    }
+
+    const duplicate = await collections.orders.findOne({
+      customerId,
+      itemId,
+      deliveryDate: delivery.toISOString(),
+      status: { $in: ["pending", "accepted"] },
+    });
+    if (duplicate) {
+      return res.status(409).send({
+        message: "You already have an active order for this item on this date.",
+      });
+    }
+
+    const order = {
+      itemId,
+      vendorId: item.vendorId,
+      customerId,
+      deliveryDate: delivery.toISOString(),
+      deliveryAddress: deliveryAddress.trim(),
+      message: message?.trim() ?? "",
+      status: "pending",
+      createdAt: new Date(),
+    };
+
+    const result = await collections.orders.insertOne(order);
+    res.send(result);
+  } catch (err) {
+    console.error("Create order failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not place this order. Please try again." });
+  }
+});
 
 async function withOrderDetails(orders) {
-    const itemCache = new Map()
-    const userCache = new Map()
+  const itemCache = new Map();
+  const userCache = new Map();
 
-    const getUser = async (id) => {
-        if (!userCache.has(id)) {
-            let user = null
-            if (ObjectId.isValid(id)) {
-                const found = await collections.users.findOne(
-                    { _id: new ObjectId(id) },
-                    { projection: { name: 1, email: 1, image: 1, businessName: 1 } }
-                )
-                if (found) {
-                    user = {
-                        name: found.name,
-                        email: found.email,
-                        image: found.image,
-                        businessName: found.businessName,
-                    }
-                }
-            }
-            userCache.set(id, user)
+  const getUser = async (id) => {
+    if (!userCache.has(id)) {
+      let user = null;
+      if (ObjectId.isValid(id)) {
+        const found = await collections.users.findOne(
+          { _id: new ObjectId(id) },
+          { projection: { name: 1, email: 1, image: 1, businessName: 1 } },
+        );
+        if (found) {
+          user = {
+            name: found.name,
+            email: found.email,
+            image: found.image,
+            businessName: found.businessName,
+          };
         }
-        return userCache.get(id)
+      }
+      userCache.set(id, user);
     }
+    return userCache.get(id);
+  };
 
-    return Promise.all(
-        orders.map(async (order) => {
-            if (!itemCache.has(order.itemId)) {
-                let item = null
-                if (ObjectId.isValid(order.itemId)) {
-                    const found = await collections.menuItems.findOne(
-                        { _id: new ObjectId(order.itemId) },
-                        { projection: { itemName: 1, images: 1, price: 1, category: 1 } }
-                    )
-                    if (found) {
-                        item = {
-                            itemName: found.itemName,
-                            images: found.images,
-                            price: found.price,
-                            category: found.category,
-                        }
-                    }
-                }
-                itemCache.set(order.itemId, item)
-            }
+  return Promise.all(
+    orders.map(async (order) => {
+      if (!itemCache.has(order.itemId)) {
+        let item = null;
+        if (ObjectId.isValid(order.itemId)) {
+          const found = await collections.menuItems.findOne(
+            { _id: new ObjectId(order.itemId) },
+            { projection: { itemName: 1, images: 1, price: 1, category: 1 } },
+          );
+          if (found) {
+            item = {
+              itemName: found.itemName,
+              images: found.images,
+              price: found.price,
+              category: found.category,
+            };
+          }
+        }
+        itemCache.set(order.itemId, item);
+      }
 
-            return {
-                ...order,
-                item: itemCache.get(order.itemId),
-                vendor: await getUser(order.vendorId),
-                customer: await getUser(order.customerId),
-            }
-        })
-    )
+      return {
+        ...order,
+        item: itemCache.get(order.itemId),
+        vendor: await getUser(order.vendorId),
+        customer: await getUser(order.customerId),
+      };
+    }),
+  );
 }
 
 // Logged-in users see only their own orders: customers see orders
 // they placed, vendors see orders placed to them, admins see all.
 app.get("/orders", verifyToken, async (req, res) => {
-    try {
-        const { status } = req.query
-        if (status && !["pending", "accepted", "rejected", "cancelled"].includes(status)) {
-            return res.status(400).send({ message: "Invalid status" })
-        }
-
-        const query = {}
-        if (req.user.role === "customer") {
-            query.customerId = req.user._id.toString()
-        } else if (req.user.role === "vendor") {
-            query.vendorId = req.user._id.toString()
-        }
-        if (status) query.status = status
-
-        const cursor = collections.orders.find(query).sort({ createdAt: -1 })
-        const orders = await cursor.toArray()
-        res.send(await withOrderDetails(orders))
-    } catch (err) {
-        console.error("Get orders failed:", err)
-        res.status(500).send({ message: "Could not load orders. Please try again." })
+  try {
+    const { status } = req.query;
+    if (
+      status &&
+      !["pending", "accepted", "rejected", "cancelled"].includes(status)
+    ) {
+      return res.status(400).send({ message: "Invalid status" });
     }
-})
+
+    const query = {};
+    if (req.user.role === "customer") {
+      query.customerId = req.user._id.toString();
+    } else if (req.user.role === "vendor") {
+      query.vendorId = req.user._id.toString();
+    }
+    if (status) query.status = status;
+
+    const cursor = collections.orders.find(query).sort({ createdAt: -1 });
+    const orders = await cursor.toArray();
+    res.send(await withOrderDetails(orders));
+  } catch (err) {
+    console.error("Get orders failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load orders. Please try again." });
+  }
+});
 
 // Status changes by role: customers can only cancel a pending order,
 // vendors can only accept/reject a pending order of theirs.
 app.patch("/orders/:id/status", verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid order id" });
+    }
+
+    const { status } = req.body ?? {};
+    if (!["pending", "accepted", "rejected", "cancelled"].includes(status)) {
+      return res.status(400).send({ message: "Invalid status" });
+    }
+
+    const order = await collections.orders.findOne({ _id: new ObjectId(id) });
+    if (!order) {
+      return res.status(404).send({ message: "Order not found" });
+    }
+
+    const userId = req.user._id.toString();
+
+    if (req.user.role === "customer") {
+      if (order.customerId !== userId) {
+        return res.status(403).send({ message: "Forbidden" });
+      }
+      if (status !== "cancelled") {
+        return res
+          .status(400)
+          .send({ message: "Customers can only cancel their order" });
+      }
+      if (order.status !== "pending") {
+        return res
+          .status(400)
+          .send({ message: "Only pending orders can be cancelled" });
+      }
+    } else if (req.user.role === "vendor") {
+      if (order.vendorId !== userId) {
+        return res.status(403).send({ message: "Forbidden" });
+      }
+      if (!["accepted", "rejected"].includes(status)) {
+        return res
+          .status(400)
+          .send({ message: "Vendors can only accept or reject an order" });
+      }
+      if (order.status !== "pending") {
+        return res
+          .status(400)
+          .send({ message: "This order was already handled" });
+      }
+    } else {
+      return res.status(403).send({ message: "Forbidden" });
+    }
+
+    const result = await collections.orders.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { status } },
+    );
+    res.send(result);
+  } catch (err) {
+    console.error("Update order status failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not update this order. Please try again." });
+  }
+});
+
+// dashboard overview stats
+
+app.get("/dashboard/customer-stats", verifyToken, verifyCustomer, async (req, res) => {
     try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid order id" })
+        const customerId = req.user._id.toString()
+        const statuses = ["pending", "accepted", "rejected", "cancelled"]
+        const ordersByStatus = {}
+
+        for (const status of statuses) {
+            ordersByStatus[status] = await collections.orders.countDocuments({
+                customerId,
+                status,
+            })
         }
 
-        const { status } = req.body ?? {}
-        if (!["pending", "accepted", "rejected", "cancelled"].includes(status)) {
-            return res.status(400).send({ message: "Invalid status" })
-        }
-
-        const order = await collections.orders.findOne({ _id: new ObjectId(id) })
-        if (!order) {
-            return res.status(404).send({ message: "Order not found" })
-        }
-
-        const userId = req.user._id.toString()
-
-        if (req.user.role === "customer") {
-            if (order.customerId !== userId) {
-                return res.status(403).send({ message: "Forbidden" })
-            }
-            if (status !== "cancelled") {
-                return res.status(400).send({ message: "Customers can only cancel their order" })
-            }
-            if (order.status !== "pending") {
-                return res.status(400).send({ message: "Only pending orders can be cancelled" })
-            }
-        } else if (req.user.role === "vendor") {
-            if (order.vendorId !== userId) {
-                return res.status(403).send({ message: "Forbidden" })
-            }
-            if (!["accepted", "rejected"].includes(status)) {
-                return res.status(400).send({ message: "Vendors can only accept or reject an order" })
-            }
-            if (order.status !== "pending") {
-                return res.status(400).send({ message: "This order was already handled" })
-            }
-        } else {
-            return res.status(403).send({ message: "Forbidden" })
-        }
-
-        const result = await collections.orders.updateOne(
-            { _id: new ObjectId(id) },
-            { $set: { status } }
-        )
-        res.send(result)
+        const total = Object.values(ordersByStatus).reduce((sum, n) => sum + n, 0)
+        res.send({ total, ...ordersByStatus, ordersByStatus })
     } catch (err) {
-        console.error("Update order status failed:", err)
-        res.status(500).send({ message: "Could not update this order. Please try again." })
+        console.error("Get customer stats failed:", err)
+        res.status(500).send({ message: "Could not load your stats. Please try again." })
+    }
+})
+
+app.get("/dashboard/vendor-stats", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const vendorId = req.user._id.toString()
+
+        const itemStatuses = ["pending", "approved", "rejected", "inactive"]
+        const itemsByStatus = {}
+        for (const status of itemStatuses) {
+            itemsByStatus[status] = await collections.menuItems.countDocuments({
+                vendorId,
+                status,
+            })
+        }
+
+        const orderStatuses = ["pending", "accepted", "rejected", "cancelled"]
+        const ordersByStatus = {}
+        for (const status of orderStatuses) {
+            ordersByStatus[status] = await collections.orders.countDocuments({
+                vendorId,
+                status,
+            })
+        }
+
+        const totalMenuItems = Object.values(itemsByStatus).reduce((sum, n) => sum + n, 0)
+        const totalOrders = Object.values(ordersByStatus).reduce((sum, n) => sum + n, 0)
+
+        res.send({
+            totalMenuItems,
+            activeMenuItems: itemsByStatus.approved,
+            pendingOrders: ordersByStatus.pending,
+            acceptedOrders: ordersByStatus.accepted,
+            rejectedOrders: ordersByStatus.rejected,
+            totalOrders,
+            subscriptionPlan: req.user.subscriptionPlan ?? "free",
+            subscriptionExpiresAt: req.user.subscriptionExpiresAt ?? null,
+            itemsByStatus,
+            ordersByStatus,
+        })
+    } catch (err) {
+        console.error("Get vendor stats failed:", err)
+        res.status(500).send({ message: "Could not load your stats. Please try again." })
+    }
+})
+
+app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const itemStatuses = ["pending", "approved", "rejected", "inactive"]
+        const itemsByStatus = {}
+        for (const status of itemStatuses) {
+            itemsByStatus[status] = await collections.menuItems.countDocuments({ status })
+        }
+
+        const [
+            totalUsers,
+            totalVendors,
+            totalCustomers,
+            totalAdmins,
+            totalMenuItems,
+            totalTransactions,
+        ] = await Promise.all([
+            collections.users.countDocuments({}),
+            collections.users.countDocuments({ role: "vendor" }),
+            collections.users.countDocuments({ role: "customer" }),
+            collections.users.countDocuments({ role: "admin" }),
+            collections.menuItems.countDocuments({}),
+            collections.transactions.countDocuments({}),
+        ])
+
+        res.send({
+            totalUsers,
+            totalVendors,
+            totalCustomers,
+            totalAdmins,
+            totalMenuItems,
+            pendingMenuItems: itemsByStatus.pending,
+            totalTransactions,
+            itemsByStatus,
+        })
+    } catch (err) {
+        console.error("Get admin stats failed:", err)
+        res.status(500).send({ message: "Could not load stats. Please try again." })
     }
 })
 
