@@ -1,7 +1,7 @@
 import express from "express"
 import cors from "cors"
 import "dotenv/config"
-import { MongoClient } from "mongodb"
+import { MongoClient, ObjectId } from "mongodb"
 
 const app = express()
 const port = process.env.PORT || 5000
@@ -36,9 +36,69 @@ let database = null
 if (connectedClient) {
     database = connectedClient.db("pizzahubdb")
     collections.users = database.collection("user")
+    collections.sessions = database.collection("session")
     collections.menuItems = database.collection("menuItems")
     collections.orders = database.collection("orders")
     collections.transactions = database.collection("transactions")
+}
+
+// Verifies the Better Auth session token sent by the client, then loads
+// the logged-in user onto req.user. Use it before any protected route.
+const verifyToken = async (req, res, next) => {
+    const authHeader = req.headers.authorization
+    if (!authHeader) {
+        return res.status(401).send({ message: "Unauthorized" })
+    }
+
+    const token = authHeader.split(" ")[1]
+    if (!token) {
+        return res.status(401).send({ message: "Unauthorized" })
+    }
+
+    if (!collections.sessions || !collections.users) {
+        return res.status(500).send({ message: "Database not connected" })
+    }
+
+    const session = await collections.sessions.findOne({ token })
+    if (!session) {
+        return res.status(401).send({ message: "Unauthorized" })
+    }
+
+    const user = await collections.users.findOne({
+        _id: new ObjectId(session.userId),
+    })
+    if (!user) {
+        return res.status(401).send({ message: "Unauthorized" })
+    }
+
+    if (user.isBlocked) {
+        return res.status(403).send({ message: "Forbidden" })
+    }
+
+    req.user = user
+    next()
+}
+
+// Role gates — must run AFTER verifyToken, which sets req.user.
+const verifyCustomer = (req, res, next) => {
+    if (!req.user || req.user.role !== "customer") {
+        return res.status(403).send({ message: "Forbidden" })
+    }
+    next()
+}
+
+const verifyVendor = (req, res, next) => {
+    if (!req.user || req.user.role !== "vendor") {
+        return res.status(403).send({ message: "Forbidden" })
+    }
+    next()
+}
+
+const verifyAdmin = (req, res, next) => {
+    if (!req.user || req.user.role !== "admin") {
+        return res.status(403).send({ message: "Forbidden" })
+    }
+    next()
 }
 
 app.get("/", (req, res) => {
@@ -55,5 +115,7 @@ app.get("/health", (req, res) => {
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
+
+export { verifyToken, verifyCustomer, verifyVendor, verifyAdmin }
 
 export default app
