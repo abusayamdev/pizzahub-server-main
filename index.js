@@ -37,6 +37,7 @@ if (connectedClient) {
     database = connectedClient.db("pizzahubdb")
     collections.users = database.collection("user")
     collections.sessions = database.collection("session")
+    collections.accounts = database.collection("account")
     collections.menuItems = database.collection("menuItems")
     collections.orders = database.collection("orders")
     collections.transactions = database.collection("transactions")
@@ -183,6 +184,31 @@ app.patch("/users/:id/block", verifyToken, verifyAdmin, async (req, res) => {
     if (result.matchedCount === 0) {
         return res.status(404).send({ message: "User not found" })
     }
+    res.send(result)
+})
+
+// Admin only: permanently delete a user together with their
+// auth sessions and accounts, so any old token stops working.
+app.delete("/users/:id", verifyToken, verifyAdmin, async (req, res) => {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid user id" })
+    }
+    if (id === req.user._id.toString()) {
+        return res.status(400).send({ message: "You cannot delete your own account" })
+    }
+
+    const query = { _id: new ObjectId(id) }
+    const result = await collections.users.deleteOne(query)
+    if (result.deletedCount === 0) {
+        return res.status(404).send({ message: "User not found" })
+    }
+
+    await collections.sessions.deleteMany({ userId: id })
+    if (collections.accounts) {
+        await collections.accounts.deleteMany({ userId: id })
+    }
+
     res.send(result)
 })
 
