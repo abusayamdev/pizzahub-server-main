@@ -274,109 +274,116 @@ const isPremiumActive = (user) =>
   user.subscriptionExpiresAt &&
   new Date(user.subscriptionExpiresAt) > new Date();
 
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 async function withVendorInfo(items) {
-    const cache = new Map()
-    return Promise.all(
-        items.map(async (item) => {
-            if (!cache.has(item.vendorId)) {
-                let vendor = null
-                if (ObjectId.isValid(item.vendorId)) {
-                    const found = await collections.users.findOne(
-                        { _id: new ObjectId(item.vendorId) },
-                        {
-                            projection: {
-                                name: 1,
-                                email: 1,
-                                image: 1,
-                                businessName: 1,
-                                subscriptionPlan: 1,
-                            },
-                        }
-                    )
-                    if (found) {
-                        vendor = {
-                            name: found.name,
-                            email: found.email,
-                            image: found.image,
-                            businessName: found.businessName,
-                            subscriptionPlan: found.subscriptionPlan,
-                        }
-                    }
-                }
-                cache.set(item.vendorId, vendor)
-            }
-            return { ...item, vendor: cache.get(item.vendorId) }
-        })
-    )
+  const cache = new Map();
+  return Promise.all(
+    items.map(async (item) => {
+      if (!cache.has(item.vendorId)) {
+        let vendor = null;
+        if (ObjectId.isValid(item.vendorId)) {
+          const found = await collections.users.findOne(
+            { _id: new ObjectId(item.vendorId) },
+            {
+              projection: {
+                name: 1,
+                email: 1,
+                image: 1,
+                businessName: 1,
+                subscriptionPlan: 1,
+              },
+            },
+          );
+          if (found) {
+            vendor = {
+              name: found.name,
+              email: found.email,
+              image: found.image,
+              businessName: found.businessName,
+              subscriptionPlan: found.subscriptionPlan,
+            };
+          }
+        }
+        cache.set(item.vendorId, vendor);
+      }
+      return { ...item, vendor: cache.get(item.vendorId) };
+    }),
+  );
 }
 
 // Public: approved items only, with search, category/location
 // filters and price sorting.
 app.get("/menu-items", async (req, res) => {
-    try {
-        const query = { status: "approved" }
+  try {
+    const query = { status: "approved" };
 
-        if (req.query.search) {
-            query.itemName = { $regex: escapeRegExp(req.query.search), $options: "i" }
-        }
-        if (req.query.category) {
-            query.category = req.query.category
-        }
-        if (req.query.location) {
-            query.location = req.query.location
-        }
-
-        let sort = { createdAt: -1 }
-        if (req.query.sort === "price-asc") sort = { price: 1 }
-        if (req.query.sort === "price-desc") sort = { price: -1 }
-
-        const cursor = collections.menuItems.find(query).sort(sort)
-        const items = await cursor.toArray()
-        res.send(await withVendorInfo(items))
-    } catch (err) {
-        console.error("Get menu items failed:", err)
-        res.status(500).send({ message: "Could not load menu items. Please try again." })
+    if (req.query.search) {
+      query.itemName = {
+        $regex: escapeRegExp(req.query.search),
+        $options: "i",
+      };
     }
-})
+    if (req.query.category) {
+      query.category = req.query.category;
+    }
+    if (req.query.location) {
+      query.location = req.query.location;
+    }
+
+    let sort = { createdAt: -1 };
+    if (req.query.sort === "price-asc") sort = { price: 1 };
+    if (req.query.sort === "price-desc") sort = { price: -1 };
+
+    const cursor = collections.menuItems.find(query).sort(sort);
+    const items = await cursor.toArray();
+    res.send(await withVendorInfo(items));
+  } catch (err) {
+    console.error("Get menu items failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load menu items. Please try again." });
+  }
+});
 
 // Public: homepage featured items — premium vendors first,
 // topped up with the newest approved items to reach 6.
 app.get("/menu-items/featured", async (req, res) => {
-    try {
-        const premiumVendors = await collections.users
-            .find({ subscriptionPlan: "premium" })
-            .toArray()
-        const premiumIds = premiumVendors
-            .filter(isPremiumActive)
-            .map((vendor) => vendor._id.toString())
+  try {
+    const premiumVendors = await collections.users
+      .find({ subscriptionPlan: "premium" })
+      .toArray();
+    const premiumIds = premiumVendors
+      .filter(isPremiumActive)
+      .map((vendor) => vendor._id.toString());
 
-        let featured = []
-        if (premiumIds.length > 0) {
-            featured = await collections.menuItems
-                .find({ status: "approved", vendorId: { $in: premiumIds } })
-                .sort({ createdAt: -1 })
-                .limit(6)
-                .toArray()
-        }
-
-        if (featured.length < 6) {
-            const featuredIds = featured.map((item) => item._id)
-            const fill = await collections.menuItems
-                .find({ status: "approved", _id: { $nin: featuredIds } })
-                .sort({ createdAt: -1 })
-                .limit(6 - featured.length)
-                .toArray()
-            featured = [...featured, ...fill]
-        }
-
-        res.send(await withVendorInfo(featured))
-    } catch (err) {
-        console.error("Get featured menu items failed:", err)
-        res.status(500).send({ message: "Could not load featured items. Please try again." })
+    let featured = [];
+    if (premiumIds.length > 0) {
+      featured = await collections.menuItems
+        .find({ status: "approved", vendorId: { $in: premiumIds } })
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .toArray();
     }
-})
+
+    if (featured.length < 6) {
+      const featuredIds = featured.map((item) => item._id);
+      const fill = await collections.menuItems
+        .find({ status: "approved", _id: { $nin: featuredIds } })
+        .sort({ createdAt: -1 })
+        .limit(6 - featured.length)
+        .toArray();
+      featured = [...featured, ...fill];
+    }
+
+    res.send(await withVendorInfo(featured));
+  } catch (err) {
+    console.error("Get featured menu items failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load featured items. Please try again." });
+  }
+});
 
 // Vendor only: create a menu item. New items stay pending until
 // an admin approves them. Free vendors can have at most 3
@@ -469,24 +476,26 @@ app.get("/menu-items/my-items", verifyToken, verifyVendor, async (req, res) => {
 // Public: single approved item by id. Pending, rejected and
 // inactive items are treated as not found here.
 app.get("/menu-items/:id", async (req, res) => {
-    try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
-
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
-        if (!item || item.status !== "approved") {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
-
-        const [result] = await withVendorInfo([item])
-        res.send(result)
-    } catch (err) {
-        console.error("Get menu item failed:", err)
-        res.status(500).send({ message: "Could not load this item. Please try again." })
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid item id" });
     }
-})
+
+    const item = await collections.menuItems.findOne({ _id: new ObjectId(id) });
+    if (!item || item.status !== "approved") {
+      return res.status(404).send({ message: "Menu item not found" });
+    }
+
+    const [result] = await withVendorInfo([item]);
+    res.send(result);
+  } catch (err) {
+    console.error("Get menu item failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load this item. Please try again." });
+  }
+});
 
 // Vendor only: update own menu item. Status is never changed here —
 // approval stays with the admin, availability uses the route below.
@@ -649,92 +658,187 @@ app.delete("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
 // Admin only: all menu items for review, with search and
 // status/category filters.
 app.get("/admin/menu-items", verifyToken, verifyAdmin, async (req, res) => {
-    try {
-        const { status, category } = req.query
-        if (status && !["pending", "approved", "rejected", "inactive"].includes(status)) {
-            return res.status(400).send({ message: "Invalid status" })
-        }
-
-        const query = {}
-        if (status) query.status = status
-        if (category) query.category = category
-        if (req.query.search) {
-            query.itemName = { $regex: escapeRegExp(req.query.search), $options: "i" }
-        }
-
-        const cursor = collections.menuItems.find(query).sort({ createdAt: -1 })
-        const items = await cursor.toArray()
-        res.send(await withVendorInfo(items))
-    } catch (err) {
-        console.error("Get admin menu items failed:", err)
-        res.status(500).send({ message: "Could not load menu items. Please try again." })
+  try {
+    const { status, category } = req.query;
+    if (
+      status &&
+      !["pending", "approved", "rejected", "inactive"].includes(status)
+    ) {
+      return res.status(400).send({ message: "Invalid status" });
     }
-})
+
+    const query = {};
+    if (status) query.status = status;
+    if (category) query.category = category;
+    if (req.query.search) {
+      query.itemName = {
+        $regex: escapeRegExp(req.query.search),
+        $options: "i",
+      };
+    }
+
+    const cursor = collections.menuItems.find(query).sort({ createdAt: -1 });
+    const items = await cursor.toArray();
+    res.send(await withVendorInfo(items));
+  } catch (err) {
+    console.error("Get admin menu items failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load menu items. Please try again." });
+  }
+});
 
 // Admin only: change any item's status. Approving checks the
 // vendor's free plan limit before publishing a fourth active item.
-app.patch("/admin/menu-items/:id/status", verifyToken, verifyAdmin, async (req, res) => {
+app.patch(
+  "/admin/menu-items/:id/status",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
     try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid item id" });
+      }
 
-        const { status } = req.body ?? {}
-        if (!["pending", "approved", "rejected", "inactive"].includes(status)) {
-            return res.status(400).send({ message: "Invalid status" })
-        }
+      const { status } = req.body ?? {};
+      if (!["pending", "approved", "rejected", "inactive"].includes(status)) {
+        return res.status(400).send({ message: "Invalid status" });
+      }
 
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
-        if (!item) {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
+      const item = await collections.menuItems.findOne({
+        _id: new ObjectId(id),
+      });
+      if (!item) {
+        return res.status(404).send({ message: "Menu item not found" });
+      }
 
-        if (status === "approved" && item.status !== "approved") {
-            const vendor = await collections.users.findOne({
-                _id: new ObjectId(item.vendorId),
-            })
-            if (vendor && !isPremiumActive(vendor)) {
-                const approvedCount = await collections.menuItems.countDocuments({
-                    vendorId: item.vendorId,
-                    status: "approved",
-                    _id: { $ne: item._id },
-                })
-                if (approvedCount >= 3) {
-                    return res.status(403).send({
-                        message: "This vendor is on the free plan and already has 3 active items.",
-                    })
-                }
-            }
+      if (status === "approved" && item.status !== "approved") {
+        const vendor = await collections.users.findOne({
+          _id: new ObjectId(item.vendorId),
+        });
+        if (vendor && !isPremiumActive(vendor)) {
+          const approvedCount = await collections.menuItems.countDocuments({
+            vendorId: item.vendorId,
+            status: "approved",
+            _id: { $ne: item._id },
+          });
+          if (approvedCount >= 3) {
+            return res.status(403).send({
+              message:
+                "This vendor is on the free plan and already has 3 active items.",
+            });
+          }
         }
+      }
 
-        const result = await collections.menuItems.updateOne(
-            { _id: new ObjectId(id) },
-            { $set: { status } }
-        )
-        res.send(result)
+      const result = await collections.menuItems.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { status } },
+      );
+      res.send(result);
     } catch (err) {
-        console.error("Update menu item status failed:", err)
-        res.status(500).send({ message: "Could not update this item. Please try again." })
+      console.error("Update menu item status failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not update this item. Please try again." });
     }
-})
+  },
+);
 
 // Admin only: delete any menu item.
-app.delete("/admin/menu-items/:id", verifyToken, verifyAdmin, async (req, res) => {
+app.delete(
+  "/admin/menu-items/:id",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
     try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid item id" });
+      }
+
+      const result = await collections.menuItems.deleteOne({
+        _id: new ObjectId(id),
+      });
+      if (result.deletedCount === 0) {
+        return res.status(404).send({ message: "Menu item not found" });
+      }
+      res.send(result);
+    } catch (err) {
+      console.error("Delete menu item failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not delete this item. Please try again." });
+    }
+  },
+);
+
+// orders related apis
+
+// Customer only: place an order for an approved item. Customer and
+// vendor ids come from the token and the item itself, never the body.
+app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
+    try {
+        const { itemId, deliveryDate, deliveryAddress, message } = req.body ?? {}
+
+        if (!itemId || !ObjectId.isValid(itemId)) {
             return res.status(400).send({ message: "Invalid item id" })
         }
+        if (!deliveryDate || Number.isNaN(new Date(deliveryDate).getTime())) {
+            return res.status(400).send({ message: "A valid delivery date is required" })
+        }
+        const delivery = new Date(deliveryDate)
+        const today = new Date()
+        today.setHours(0, 0, 0, 0)
+        if (delivery < today) {
+            return res.status(400).send({ message: "Delivery date cannot be in the past" })
+        }
+        if (typeof deliveryAddress !== "string" || !deliveryAddress.trim()) {
+            return res.status(400).send({ message: "Delivery address is required" })
+        }
+        if (message !== undefined && typeof message !== "string") {
+            return res.status(400).send({ message: "Invalid message" })
+        }
 
-        const result = await collections.menuItems.deleteOne({ _id: new ObjectId(id) })
-        if (result.deletedCount === 0) {
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(itemId) })
+        if (!item || item.status !== "approved") {
             return res.status(404).send({ message: "Menu item not found" })
         }
+
+        const customerId = req.user._id.toString()
+        if (item.vendorId === customerId) {
+            return res.status(403).send({ message: "You cannot order your own item" })
+        }
+
+        const duplicate = await collections.orders.findOne({
+            customerId,
+            itemId,
+            deliveryDate: delivery.toISOString(),
+            status: { $in: ["pending", "accepted"] },
+        })
+        if (duplicate) {
+            return res.status(409).send({
+                message: "You already have an active order for this item on this date.",
+            })
+        }
+
+        const order = {
+            itemId,
+            vendorId: item.vendorId,
+            customerId,
+            deliveryDate: delivery.toISOString(),
+            deliveryAddress: deliveryAddress.trim(),
+            message: message?.trim() ?? "",
+            status: "pending",
+            createdAt: new Date(),
+        }
+
+        const result = await collections.orders.insertOne(order)
         res.send(result)
     } catch (err) {
-        console.error("Delete menu item failed:", err)
-        res.status(500).send({ message: "Could not delete this item. Please try again." })
+        console.error("Create order failed:", err)
+        res.status(500).send({ message: "Could not place this order. Please try again." })
     }
 })
 
