@@ -138,6 +138,30 @@ app.patch("/users/profile", verifyToken, async (req, res) => {
     res.send(result)
 })
 
+// Admin only: list users, optionally search by name/email
+// and filter by role.
+app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
+    const role = req.query.role
+    if (role && !["vendor", "customer", "admin"].includes(role)) {
+        return res.status(400).send({ message: "Invalid role" })
+    }
+
+    const query = {}
+    if (role) {
+        query.role = role
+    }
+    if (req.query.search) {
+        query.$or = [
+            { name: { $regex: req.query.search, $options: "i" } },
+            { email: { $regex: req.query.search, $options: "i" } },
+        ]
+    }
+
+    const cursor = collections.users.find(query).sort({ createdAt: -1 })
+    const result = await cursor.toArray()
+    res.send(result)
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
