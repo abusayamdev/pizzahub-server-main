@@ -1,494 +1,655 @@
-import express from "express"
-import cors from "cors"
-import "dotenv/config"
-import { MongoClient, ObjectId } from "mongodb"
+import express from "express";
+import cors from "cors";
+import "dotenv/config";
+import { MongoClient, ObjectId } from "mongodb";
 
-const app = express()
-const port = process.env.PORT || 5000
-const clientUrl = process.env.CLIENT_URL || "http://localhost:3000"
+const app = express();
+const port = process.env.PORT || 5000;
+const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
 // middleware
-app.use(cors({ origin: clientUrl }))
-app.use(express.json())
+app.use(cors({ origin: clientUrl }));
+app.use(express.json());
 
 // Better Auth stores its user in the singular "user" collection.
 // Business collections follow the same naming idea.
-export const collections = {}
+export const collections = {};
 
 export async function connectToMongoDB() {
-    if (!process.env.MONGODB_URI) {
-        console.warn("MONGODB_URI is not set — health route works, DB routes will not.")
-        return null
-    }
-    const client = new MongoClient(process.env.MONGODB_URI)
-    try {
-        await client.connect()
-        console.log("You successfully connected to MongoDB!")
-        return client
-    } catch (err) {
-        console.error("Failed to connect to MongoDB:", err.message)
-        return null
-    }
+  if (!process.env.MONGODB_URI) {
+    console.warn(
+      "MONGODB_URI is not set — health route works, DB routes will not.",
+    );
+    return null;
+  }
+  const client = new MongoClient(process.env.MONGODB_URI);
+  try {
+    await client.connect();
+    console.log("You successfully connected to MongoDB!");
+    return client;
+  } catch (err) {
+    console.error("Failed to connect to MongoDB:", err.message);
+    return null;
+  }
 }
 
-const connectedClient = await connectToMongoDB()
-let database = null
+const connectedClient = await connectToMongoDB();
+let database = null;
 if (connectedClient) {
-    database = connectedClient.db("pizzahubdb")
-    collections.users = database.collection("user")
-    collections.sessions = database.collection("session")
-    collections.accounts = database.collection("account")
-    collections.menuItems = database.collection("menuItems")
-    collections.orders = database.collection("orders")
-    collections.transactions = database.collection("transactions")
+  database = connectedClient.db("pizzahubdb");
+  collections.users = database.collection("user");
+  collections.sessions = database.collection("session");
+  collections.accounts = database.collection("account");
+  collections.menuItems = database.collection("menuItems");
+  collections.orders = database.collection("orders");
+  collections.transactions = database.collection("transactions");
 }
 
 // Verifies the Better Auth session token sent by the client, then loads
 // the logged-in user onto req.user. Use it before any protected route.
 const verifyToken = async (req, res, next) => {
-    const authHeader = req.headers.authorization
-    if (!authHeader) {
-        return res.status(401).send({ message: "Unauthorized" })
-    }
+  const authHeader = req.headers.authorization;
+  if (!authHeader) {
+    return res.status(401).send({ message: "Unauthorized" });
+  }
 
-    const token = authHeader.split(" ")[1]
-    if (!token) {
-        return res.status(401).send({ message: "Unauthorized" })
-    }
+  const token = authHeader.split(" ")[1];
+  if (!token) {
+    return res.status(401).send({ message: "Unauthorized" });
+  }
 
-    if (!collections.sessions || !collections.users) {
-        return res.status(500).send({ message: "Database not connected" })
-    }
+  if (!collections.sessions || !collections.users) {
+    return res.status(500).send({ message: "Database not connected" });
+  }
 
-    const session = await collections.sessions.findOne({ token })
-    if (!session) {
-        return res.status(401).send({ message: "Unauthorized" })
-    }
+  const session = await collections.sessions.findOne({ token });
+  if (!session) {
+    return res.status(401).send({ message: "Unauthorized" });
+  }
 
-    const user = await collections.users.findOne({
-        _id: new ObjectId(session.userId),
-    })
-    if (!user) {
-        return res.status(401).send({ message: "Unauthorized" })
-    }
+  const user = await collections.users.findOne({
+    _id: new ObjectId(session.userId),
+  });
+  if (!user) {
+    return res.status(401).send({ message: "Unauthorized" });
+  }
 
-    if (user.isBlocked) {
-        return res.status(403).send({ message: "Forbidden" })
-    }
+  if (user.isBlocked) {
+    return res.status(403).send({ message: "Forbidden" });
+  }
 
-    req.user = user
-    next()
-}
+  req.user = user;
+  next();
+};
 
 // Role gates — must run AFTER verifyToken, which sets req.user.
 const verifyCustomer = (req, res, next) => {
-    if (!req.user || req.user.role !== "customer") {
-        return res.status(403).send({ message: "Forbidden" })
-    }
-    next()
-}
+  if (!req.user || req.user.role !== "customer") {
+    return res.status(403).send({ message: "Forbidden" });
+  }
+  next();
+};
 
 const verifyVendor = (req, res, next) => {
-    if (!req.user || req.user.role !== "vendor") {
-        return res.status(403).send({ message: "Forbidden" })
-    }
-    next()
-}
+  if (!req.user || req.user.role !== "vendor") {
+    return res.status(403).send({ message: "Forbidden" });
+  }
+  next();
+};
 
 const verifyAdmin = (req, res, next) => {
-    if (!req.user || req.user.role !== "admin") {
-        return res.status(403).send({ message: "Forbidden" })
-    }
-    next()
-}
+  if (!req.user || req.user.role !== "admin") {
+    return res.status(403).send({ message: "Forbidden" });
+  }
+  next();
+};
 
 app.get("/", (req, res) => {
-    res.send("PizzaHub server is running")
-})
+  res.send("PizzaHub server is running");
+});
 
 app.get("/health", (req, res) => {
-    res.send({
-        status: "ok",
-        database: database ? "connected" : "not connected",
-    })
-})
+  res.send({
+    status: "ok",
+    database: database ? "connected" : "not connected",
+  });
+});
 
 // users related apis
 
 // Only these fields can be changed from the profile page. Role,
 // subscription and blocked status are never taken from the client.
 app.patch("/users/profile", verifyToken, async (req, res) => {
-    const allowedFields = ["name", "image", "businessName"]
-    const updates = {}
+  const allowedFields = ["name", "image", "businessName"];
+  const updates = {};
 
-    for (const field of allowedFields) {
-        const value = req.body?.[field]
-        if (value === undefined) continue
-        if (typeof value !== "string" || !value.trim()) {
-            return res.status(400).send({ message: `Invalid ${field}` })
-        }
-        updates[field] = value.trim()
+  for (const field of allowedFields) {
+    const value = req.body?.[field];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !value.trim()) {
+      return res.status(400).send({ message: `Invalid ${field}` });
     }
+    updates[field] = value.trim();
+  }
 
-    if (Object.keys(updates).length === 0) {
-        return res.status(400).send({ message: "Nothing to update" })
-    }
+  if (Object.keys(updates).length === 0) {
+    return res.status(400).send({ message: "Nothing to update" });
+  }
 
-    const query = { _id: new ObjectId(req.user._id) }
-    const result = await collections.users.updateOne(query, { $set: updates })
-    res.send(result)
-})
+  const query = { _id: new ObjectId(req.user._id) };
+  const result = await collections.users.updateOne(query, { $set: updates });
+  res.send(result);
+});
 
 // Admin only: list users, optionally search by name/email
 // and filter by role.
 app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
-    const role = req.query.role
-    if (role && !["vendor", "customer", "admin"].includes(role)) {
-        return res.status(400).send({ message: "Invalid role" })
-    }
+  const role = req.query.role;
+  if (role && !["vendor", "customer", "admin"].includes(role)) {
+    return res.status(400).send({ message: "Invalid role" });
+  }
 
-    const query = {}
-    if (role) {
-        query.role = role
-    }
-    if (req.query.search) {
-        query.$or = [
-            { name: { $regex: req.query.search, $options: "i" } },
-            { email: { $regex: req.query.search, $options: "i" } },
-        ]
-    }
+  const query = {};
+  if (role) {
+    query.role = role;
+  }
+  if (req.query.search) {
+    query.$or = [
+      { name: { $regex: req.query.search, $options: "i" } },
+      { email: { $regex: req.query.search, $options: "i" } },
+    ];
+  }
 
-    const page = Math.max(1, parseInt(req.query.page) || 1)
-    const limit = Math.min(
-        50,
-        Math.max(1, parseInt(req.query.limit) || 10)
-    )
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 10));
 
-    const total = await collections.users.countDocuments(query)
-    const cursor = collections.users
-        .find(query)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-    const users = await cursor.toArray()
+  const total = await collections.users.countDocuments(query);
+  const cursor = collections.users
+    .find(query)
+    .sort({ createdAt: -1 })
+    .skip((page - 1) * limit)
+    .limit(limit);
+  const users = await cursor.toArray();
 
-    res.send({
-        users,
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-    })
-})
+  res.send({
+    users,
+    total,
+    page,
+    limit,
+    totalPages: Math.ceil(total / limit),
+  });
+});
 
 // Admin only: block or unblock a user. Blocked users are rejected
 // by verifyToken, so they lose access to protected routes at once.
 app.patch("/users/:id/block", verifyToken, verifyAdmin, async (req, res) => {
-    const { id } = req.params
-    if (!ObjectId.isValid(id)) {
-        return res.status(400).send({ message: "Invalid user id" })
-    }
-    if (typeof req.body?.isBlocked !== "boolean") {
-        return res.status(400).send({ message: "isBlocked must be true or false" })
-    }
-    if (id === req.user._id.toString()) {
-        return res.status(400).send({ message: "You cannot block your own account" })
-    }
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid user id" });
+  }
+  if (typeof req.body?.isBlocked !== "boolean") {
+    return res.status(400).send({ message: "isBlocked must be true or false" });
+  }
+  if (id === req.user._id.toString()) {
+    return res
+      .status(400)
+      .send({ message: "You cannot block your own account" });
+  }
 
-    const query = { _id: new ObjectId(id) }
-    const updatedDoc = { $set: { isBlocked: req.body.isBlocked } }
-    const result = await collections.users.updateOne(query, updatedDoc)
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = { $set: { isBlocked: req.body.isBlocked } };
+  const result = await collections.users.updateOne(query, updatedDoc);
 
-    if (result.matchedCount === 0) {
-        return res.status(404).send({ message: "User not found" })
-    }
-    res.send(result)
-})
+  if (result.matchedCount === 0) {
+    return res.status(404).send({ message: "User not found" });
+  }
+  res.send(result);
+});
 
 // Admin only: permanently delete a user together with their
 // auth sessions and accounts, so any old token stops working.
 app.delete("/users/:id", verifyToken, verifyAdmin, async (req, res) => {
-    const { id } = req.params
-    if (!ObjectId.isValid(id)) {
-        return res.status(400).send({ message: "Invalid user id" })
-    }
-    if (id === req.user._id.toString()) {
-        return res.status(400).send({ message: "You cannot delete your own account" })
-    }
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid user id" });
+  }
+  if (id === req.user._id.toString()) {
+    return res
+      .status(400)
+      .send({ message: "You cannot delete your own account" });
+  }
 
-    const query = { _id: new ObjectId(id) }
-    const result = await collections.users.deleteOne(query)
-    if (result.deletedCount === 0) {
-        return res.status(404).send({ message: "User not found" })
-    }
+  const query = { _id: new ObjectId(id) };
+  const result = await collections.users.deleteOne(query);
+  if (result.deletedCount === 0) {
+    return res.status(404).send({ message: "User not found" });
+  }
 
-    await collections.sessions.deleteMany({ userId: id })
-    if (collections.accounts) {
-        await collections.accounts.deleteMany({ userId: id })
-    }
+  await collections.sessions.deleteMany({ userId: id });
+  if (collections.accounts) {
+    await collections.accounts.deleteMany({ userId: id });
+  }
 
-    res.send(result)
-})
+  res.send(result);
+});
 
 // Admin only: change any user's role from the admin panel.
 app.patch("/users/:id/role", verifyToken, verifyAdmin, async (req, res) => {
-    const { id } = req.params
-    if (!ObjectId.isValid(id)) {
-        return res.status(400).send({ message: "Invalid user id" })
-    }
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid user id" });
+  }
 
-    const { role } = req.body ?? {}
-    if (!["vendor", "customer", "admin"].includes(role)) {
-        return res.status(400).send({ message: "Invalid role" })
-    }
-    if (id === req.user._id.toString()) {
-        return res.status(400).send({ message: "You cannot change your own role" })
-    }
+  const { role } = req.body ?? {};
+  if (!["vendor", "customer", "admin"].includes(role)) {
+    return res.status(400).send({ message: "Invalid role" });
+  }
+  if (id === req.user._id.toString()) {
+    return res.status(400).send({ message: "You cannot change your own role" });
+  }
 
-    const query = { _id: new ObjectId(id) }
-    const updatedDoc = { $set: { role } }
-    const result = await collections.users.updateOne(query, updatedDoc)
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = { $set: { role } };
+  const result = await collections.users.updateOne(query, updatedDoc);
 
-    if (result.matchedCount === 0) {
-        return res.status(404).send({ message: "User not found" })
-    }
-    res.send(result)
-})
+  if (result.matchedCount === 0) {
+    return res.status(404).send({ message: "User not found" });
+  }
+  res.send(result);
+});
 
 // menuItems related apis
 
 const menuCategories = [
-    "Classic Pizzas",
-    "Vegetarian Pizzas",
-    "Meat Lovers",
-    "Specialty / Gourmet Pizzas",
-    "Sides & Appetizers",
-    "Beverages & Desserts",
-]
+  "Classic Pizzas",
+  "Vegetarian Pizzas",
+  "Meat Lovers",
+  "Specialty / Gourmet Pizzas",
+  "Sides & Appetizers",
+  "Beverages & Desserts",
+];
 
 const isPremiumActive = (user) =>
-    user.subscriptionPlan === "premium" &&
-    user.subscriptionExpiresAt &&
-    new Date(user.subscriptionExpiresAt) > new Date()
+  user.subscriptionPlan === "premium" &&
+  user.subscriptionExpiresAt &&
+  new Date(user.subscriptionExpiresAt) > new Date();
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+async function withVendorInfo(items) {
+    const cache = new Map()
+    return Promise.all(
+        items.map(async (item) => {
+            if (!cache.has(item.vendorId)) {
+                let vendor = null
+                if (ObjectId.isValid(item.vendorId)) {
+                    const found = await collections.users.findOne(
+                        { _id: new ObjectId(item.vendorId) },
+                        {
+                            projection: {
+                                name: 1,
+                                email: 1,
+                                image: 1,
+                                businessName: 1,
+                                subscriptionPlan: 1,
+                            },
+                        }
+                    )
+                    if (found) {
+                        vendor = {
+                            name: found.name,
+                            email: found.email,
+                            image: found.image,
+                            businessName: found.businessName,
+                            subscriptionPlan: found.subscriptionPlan,
+                        }
+                    }
+                }
+                cache.set(item.vendorId, vendor)
+            }
+            return { ...item, vendor: cache.get(item.vendorId) }
+        })
+    )
+}
+
+// Public: approved items only, with search, category/location
+// filters and price sorting.
+app.get("/menu-items", async (req, res) => {
+    try {
+        const query = { status: "approved" }
+
+        if (req.query.search) {
+            query.itemName = { $regex: escapeRegExp(req.query.search), $options: "i" }
+        }
+        if (req.query.category) {
+            query.category = req.query.category
+        }
+        if (req.query.location) {
+            query.location = req.query.location
+        }
+
+        let sort = { createdAt: -1 }
+        if (req.query.sort === "price-asc") sort = { price: 1 }
+        if (req.query.sort === "price-desc") sort = { price: -1 }
+
+        const cursor = collections.menuItems.find(query).sort(sort)
+        const items = await cursor.toArray()
+        res.send(await withVendorInfo(items))
+    } catch (err) {
+        console.error("Get menu items failed:", err)
+        res.status(500).send({ message: "Could not load menu items. Please try again." })
+    }
+})
+
+// Public: homepage featured items — premium vendors first,
+// topped up with the newest approved items to reach 6.
+app.get("/menu-items/featured", async (req, res) => {
+    try {
+        const premiumVendors = await collections.users
+            .find({ subscriptionPlan: "premium" })
+            .toArray()
+        const premiumIds = premiumVendors
+            .filter(isPremiumActive)
+            .map((vendor) => vendor._id.toString())
+
+        let featured = []
+        if (premiumIds.length > 0) {
+            featured = await collections.menuItems
+                .find({ status: "approved", vendorId: { $in: premiumIds } })
+                .sort({ createdAt: -1 })
+                .limit(6)
+                .toArray()
+        }
+
+        if (featured.length < 6) {
+            const featuredIds = featured.map((item) => item._id)
+            const fill = await collections.menuItems
+                .find({ status: "approved", _id: { $nin: featuredIds } })
+                .sort({ createdAt: -1 })
+                .limit(6 - featured.length)
+                .toArray()
+            featured = [...featured, ...fill]
+        }
+
+        res.send(await withVendorInfo(featured))
+    } catch (err) {
+        console.error("Get featured menu items failed:", err)
+        res.status(500).send({ message: "Could not load featured items. Please try again." })
+    }
+})
 
 // Vendor only: create a menu item. New items stay pending until
 // an admin approves them. Free vendors can have at most 3
 // published (approved or inactive) items.
 app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
-    try {
-        const { itemName, category, description, price, location, images } = req.body ?? {}
+  try {
+    const { itemName, category, description, price, location, images } =
+      req.body ?? {};
 
-        if (typeof itemName !== "string" || !itemName.trim()) {
-            return res.status(400).send({ message: "Item name is required" })
-        }
-        if (!menuCategories.includes(category)) {
-            return res.status(400).send({ message: "Invalid category" })
-        }
-        if (typeof description !== "string" || !description.trim()) {
-            return res.status(400).send({ message: "Description is required" })
-        }
-        if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
-            return res.status(400).send({ message: "Price must be a number greater than 0" })
-        }
-        if (typeof location !== "string" || !location.trim()) {
-            return res.status(400).send({ message: "Location is required" })
-        }
-        if (
-            !Array.isArray(images) ||
-            images.length === 0 ||
-            images.some((url) => typeof url !== "string" || !url.trim())
-        ) {
-            return res.status(400).send({ message: "At least one image is required" })
-        }
-
-        const vendorId = req.user._id.toString()
-
-        if (!isPremiumActive(req.user)) {
-            const publishedCount = await collections.menuItems.countDocuments({
-                vendorId,
-                status: { $in: ["approved", "inactive"] },
-            })
-            if (publishedCount >= 3) {
-                return res.status(403).send({
-                    message: "Free plan allows up to 3 published items. Upgrade to Premium for unlimited items.",
-                })
-            }
-        }
-
-        const menuItem = {
-            vendorId,
-            itemName: itemName.trim(),
-            category,
-            description: description.trim(),
-            price,
-            location: location.trim(),
-            images,
-            status: "pending",
-            createdAt: new Date(),
-        }
-
-        const result = await collections.menuItems.insertOne(menuItem)
-        res.send(result)
-    } catch (err) {
-        console.error("Create menu item failed:", err)
-        res.status(500).send({ message: "Could not create menu item. Please try again." })
+    if (typeof itemName !== "string" || !itemName.trim()) {
+      return res.status(400).send({ message: "Item name is required" });
     }
-})
+    if (!menuCategories.includes(category)) {
+      return res.status(400).send({ message: "Invalid category" });
+    }
+    if (typeof description !== "string" || !description.trim()) {
+      return res.status(400).send({ message: "Description is required" });
+    }
+    if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
+      return res
+        .status(400)
+        .send({ message: "Price must be a number greater than 0" });
+    }
+    if (typeof location !== "string" || !location.trim()) {
+      return res.status(400).send({ message: "Location is required" });
+    }
+    if (
+      !Array.isArray(images) ||
+      images.length === 0 ||
+      images.some((url) => typeof url !== "string" || !url.trim())
+    ) {
+      return res
+        .status(400)
+        .send({ message: "At least one image is required" });
+    }
+
+    const vendorId = req.user._id.toString();
+
+    if (!isPremiumActive(req.user)) {
+      const publishedCount = await collections.menuItems.countDocuments({
+        vendorId,
+        status: { $in: ["approved", "inactive"] },
+      });
+      if (publishedCount >= 3) {
+        return res.status(403).send({
+          message:
+            "Free plan allows up to 3 published items. Upgrade to Premium for unlimited items.",
+        });
+      }
+    }
+
+    const menuItem = {
+      vendorId,
+      itemName: itemName.trim(),
+      category,
+      description: description.trim(),
+      price,
+      location: location.trim(),
+      images,
+      status: "pending",
+      createdAt: new Date(),
+    };
+
+    const result = await collections.menuItems.insertOne(menuItem);
+    res.send(result);
+  } catch (err) {
+    console.error("Create menu item failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not create menu item. Please try again." });
+  }
+});
 
 // Vendor only: the vendor's own items, whatever their status.
 // Defined before /menu-items/:id so "my-items" isn't read as an id.
 app.get("/menu-items/my-items", verifyToken, verifyVendor, async (req, res) => {
+  try {
+    const query = { vendorId: req.user._id.toString() };
+    const cursor = collections.menuItems.find(query).sort({ createdAt: -1 });
+    const result = await cursor.toArray();
+    res.send(result);
+  } catch (err) {
+    console.error("Get my menu items failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load your menu items. Please try again." });
+  }
+});
+
+// Public: single approved item by id. Pending, rejected and
+// inactive items are treated as not found here.
+app.get("/menu-items/:id", async (req, res) => {
     try {
-        const query = { vendorId: req.user._id.toString() }
-        const cursor = collections.menuItems.find(query).sort({ createdAt: -1 })
-        const result = await cursor.toArray()
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
+        if (!item || item.status !== "approved") {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+
+        const [result] = await withVendorInfo([item])
         res.send(result)
     } catch (err) {
-        console.error("Get my menu items failed:", err)
-        res.status(500).send({ message: "Could not load your menu items. Please try again." })
+        console.error("Get menu item failed:", err)
+        res.status(500).send({ message: "Could not load this item. Please try again." })
     }
 })
 
 // Vendor only: update own menu item. Status is never changed here —
 // approval stays with the admin, availability uses the route below.
 app.patch("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
-    try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
-
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
-        if (!item) {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
-        if (item.vendorId !== req.user._id.toString()) {
-            return res.status(403).send({ message: "Forbidden" })
-        }
-
-        const { itemName, category, description, price, location, images } = req.body ?? {}
-        const updates = {}
-
-        if (itemName !== undefined) {
-            if (typeof itemName !== "string" || !itemName.trim()) {
-                return res.status(400).send({ message: "Invalid item name" })
-            }
-            updates.itemName = itemName.trim()
-        }
-        if (category !== undefined) {
-            if (!menuCategories.includes(category)) {
-                return res.status(400).send({ message: "Invalid category" })
-            }
-            updates.category = category
-        }
-        if (description !== undefined) {
-            if (typeof description !== "string" || !description.trim()) {
-                return res.status(400).send({ message: "Invalid description" })
-            }
-            updates.description = description.trim()
-        }
-        if (price !== undefined) {
-            if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
-                return res.status(400).send({ message: "Price must be a number greater than 0" })
-            }
-            updates.price = price
-        }
-        if (location !== undefined) {
-            if (typeof location !== "string" || !location.trim()) {
-                return res.status(400).send({ message: "Invalid location" })
-            }
-            updates.location = location.trim()
-        }
-        if (images !== undefined) {
-            if (
-                !Array.isArray(images) ||
-                images.length === 0 ||
-                images.some((url) => typeof url !== "string" || !url.trim())
-            ) {
-                return res.status(400).send({ message: "At least one image is required" })
-            }
-            updates.images = images
-        }
-
-        if (Object.keys(updates).length === 0) {
-            return res.status(400).send({ message: "Nothing to update" })
-        }
-
-        const result = await collections.menuItems.updateOne(
-            { _id: new ObjectId(id) },
-            { $set: updates }
-        )
-        res.send(result)
-    } catch (err) {
-        console.error("Update menu item failed:", err)
-        res.status(500).send({ message: "Could not update menu item. Please try again." })
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid item id" });
     }
-})
+
+    const item = await collections.menuItems.findOne({ _id: new ObjectId(id) });
+    if (!item) {
+      return res.status(404).send({ message: "Menu item not found" });
+    }
+    if (item.vendorId !== req.user._id.toString()) {
+      return res.status(403).send({ message: "Forbidden" });
+    }
+
+    const { itemName, category, description, price, location, images } =
+      req.body ?? {};
+    const updates = {};
+
+    if (itemName !== undefined) {
+      if (typeof itemName !== "string" || !itemName.trim()) {
+        return res.status(400).send({ message: "Invalid item name" });
+      }
+      updates.itemName = itemName.trim();
+    }
+    if (category !== undefined) {
+      if (!menuCategories.includes(category)) {
+        return res.status(400).send({ message: "Invalid category" });
+      }
+      updates.category = category;
+    }
+    if (description !== undefined) {
+      if (typeof description !== "string" || !description.trim()) {
+        return res.status(400).send({ message: "Invalid description" });
+      }
+      updates.description = description.trim();
+    }
+    if (price !== undefined) {
+      if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
+        return res
+          .status(400)
+          .send({ message: "Price must be a number greater than 0" });
+      }
+      updates.price = price;
+    }
+    if (location !== undefined) {
+      if (typeof location !== "string" || !location.trim()) {
+        return res.status(400).send({ message: "Invalid location" });
+      }
+      updates.location = location.trim();
+    }
+    if (images !== undefined) {
+      if (
+        !Array.isArray(images) ||
+        images.length === 0 ||
+        images.some((url) => typeof url !== "string" || !url.trim())
+      ) {
+        return res
+          .status(400)
+          .send({ message: "At least one image is required" });
+      }
+      updates.images = images;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).send({ message: "Nothing to update" });
+    }
+
+    const result = await collections.menuItems.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: updates },
+    );
+    res.send(result);
+  } catch (err) {
+    console.error("Update menu item failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not update menu item. Please try again." });
+  }
+});
 
 // Vendor only: pause or resume own published item.
 // Pending/rejected items can't be toggled by the vendor.
-app.patch("/menu-items/:id/status", verifyToken, verifyVendor, async (req, res) => {
+app.patch(
+  "/menu-items/:id/status",
+  verifyToken,
+  verifyVendor,
+  async (req, res) => {
     try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid item id" });
+      }
 
-        const { status } = req.body ?? {}
-        if (!["approved", "inactive"].includes(status)) {
-            return res.status(400).send({ message: "Invalid status" })
-        }
+      const { status } = req.body ?? {};
+      if (!["approved", "inactive"].includes(status)) {
+        return res.status(400).send({ message: "Invalid status" });
+      }
 
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
-        if (!item) {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
-        if (item.vendorId !== req.user._id.toString()) {
-            return res.status(403).send({ message: "Forbidden" })
-        }
-        if (!["approved", "inactive"].includes(item.status)) {
-            return res.status(400).send({ message: "Only published items can be paused or resumed" })
-        }
+      const item = await collections.menuItems.findOne({
+        _id: new ObjectId(id),
+      });
+      if (!item) {
+        return res.status(404).send({ message: "Menu item not found" });
+      }
+      if (item.vendorId !== req.user._id.toString()) {
+        return res.status(403).send({ message: "Forbidden" });
+      }
+      if (!["approved", "inactive"].includes(item.status)) {
+        return res
+          .status(400)
+          .send({ message: "Only published items can be paused or resumed" });
+      }
 
-        const result = await collections.menuItems.updateOne(
-            { _id: new ObjectId(id) },
-            { $set: { status } }
-        )
-        res.send(result)
+      const result = await collections.menuItems.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { status } },
+      );
+      res.send(result);
     } catch (err) {
-        console.error("Update menu item status failed:", err)
-        res.status(500).send({ message: "Could not update item status. Please try again." })
+      console.error("Update menu item status failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not update item status. Please try again." });
     }
-})
+  },
+);
 
 // Vendor only: delete own menu item.
 app.delete("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
-    try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({ message: "Invalid item id" })
-        }
-
-        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
-        if (!item) {
-            return res.status(404).send({ message: "Menu item not found" })
-        }
-        if (item.vendorId !== req.user._id.toString()) {
-            return res.status(403).send({ message: "Forbidden" })
-        }
-
-        const result = await collections.menuItems.deleteOne({ _id: new ObjectId(id) })
-        res.send(result)
-    } catch (err) {
-        console.error("Delete menu item failed:", err)
-        res.status(500).send({ message: "Could not delete menu item. Please try again." })
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid item id" });
     }
-})
+
+    const item = await collections.menuItems.findOne({ _id: new ObjectId(id) });
+    if (!item) {
+      return res.status(404).send({ message: "Menu item not found" });
+    }
+    if (item.vendorId !== req.user._id.toString()) {
+      return res.status(403).send({ message: "Forbidden" });
+    }
+
+    const result = await collections.menuItems.deleteOne({
+      _id: new ObjectId(id),
+    });
+    res.send(result);
+  } catch (err) {
+    console.error("Delete menu item failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not delete menu item. Please try again." });
+  }
+});
 
 app.listen(port, () => {
-    console.log(`PizzaHub server is running on port ${port}`)
-})
+  console.log(`PizzaHub server is running on port ${port}`);
+});
 
-export { verifyToken, verifyCustomer, verifyVendor, verifyAdmin }
+export { verifyToken, verifyCustomer, verifyVendor, verifyAdmin };
 
-export default app
+export default app;
