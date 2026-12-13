@@ -230,6 +230,31 @@ app.delete("/users/:id", verifyToken, verifyAdmin, async (req, res) => {
     res.send(result)
 })
 
+// Admin only: change any user's role from the admin panel.
+app.patch("/users/:id/role", verifyToken, verifyAdmin, async (req, res) => {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid user id" })
+    }
+
+    const { role } = req.body ?? {}
+    if (!["vendor", "customer", "admin"].includes(role)) {
+        return res.status(400).send({ message: "Invalid role" })
+    }
+    if (id === req.user._id.toString()) {
+        return res.status(400).send({ message: "You cannot change your own role" })
+    }
+
+    const query = { _id: new ObjectId(id) }
+    const updatedDoc = { $set: { role } }
+    const result = await collections.users.updateOne(query, updatedDoc)
+
+    if (result.matchedCount === 0) {
+        return res.status(404).send({ message: "User not found" })
+    }
+    res.send(result)
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
