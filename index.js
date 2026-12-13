@@ -349,6 +349,142 @@ app.get("/menu-items/my-items", verifyToken, verifyVendor, async (req, res) => {
     }
 })
 
+// Vendor only: update own menu item. Status is never changed here —
+// approval stays with the admin, availability uses the route below.
+app.patch("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+        if (item.vendorId !== req.user._id.toString()) {
+            return res.status(403).send({ message: "Forbidden" })
+        }
+
+        const { itemName, category, description, price, location, images } = req.body ?? {}
+        const updates = {}
+
+        if (itemName !== undefined) {
+            if (typeof itemName !== "string" || !itemName.trim()) {
+                return res.status(400).send({ message: "Invalid item name" })
+            }
+            updates.itemName = itemName.trim()
+        }
+        if (category !== undefined) {
+            if (!menuCategories.includes(category)) {
+                return res.status(400).send({ message: "Invalid category" })
+            }
+            updates.category = category
+        }
+        if (description !== undefined) {
+            if (typeof description !== "string" || !description.trim()) {
+                return res.status(400).send({ message: "Invalid description" })
+            }
+            updates.description = description.trim()
+        }
+        if (price !== undefined) {
+            if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
+                return res.status(400).send({ message: "Price must be a number greater than 0" })
+            }
+            updates.price = price
+        }
+        if (location !== undefined) {
+            if (typeof location !== "string" || !location.trim()) {
+                return res.status(400).send({ message: "Invalid location" })
+            }
+            updates.location = location.trim()
+        }
+        if (images !== undefined) {
+            if (
+                !Array.isArray(images) ||
+                images.length === 0 ||
+                images.some((url) => typeof url !== "string" || !url.trim())
+            ) {
+                return res.status(400).send({ message: "At least one image is required" })
+            }
+            updates.images = images
+        }
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).send({ message: "Nothing to update" })
+        }
+
+        const result = await collections.menuItems.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: updates }
+        )
+        res.send(result)
+    } catch (err) {
+        console.error("Update menu item failed:", err)
+        res.status(500).send({ message: "Could not update menu item. Please try again." })
+    }
+})
+
+// Vendor only: pause or resume own published item.
+// Pending/rejected items can't be toggled by the vendor.
+app.patch("/menu-items/:id/status", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const { status } = req.body ?? {}
+        if (!["approved", "inactive"].includes(status)) {
+            return res.status(400).send({ message: "Invalid status" })
+        }
+
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+        if (item.vendorId !== req.user._id.toString()) {
+            return res.status(403).send({ message: "Forbidden" })
+        }
+        if (!["approved", "inactive"].includes(item.status)) {
+            return res.status(400).send({ message: "Only published items can be paused or resumed" })
+        }
+
+        const result = await collections.menuItems.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { status } }
+        )
+        res.send(result)
+    } catch (err) {
+        console.error("Update menu item status failed:", err)
+        res.status(500).send({ message: "Could not update item status. Please try again." })
+    }
+})
+
+// Vendor only: delete own menu item.
+app.delete("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+        if (item.vendorId !== req.user._id.toString()) {
+            return res.status(403).send({ message: "Forbidden" })
+        }
+
+        const result = await collections.menuItems.deleteOne({ _id: new ObjectId(id) })
+        res.send(result)
+    } catch (err) {
+        console.error("Delete menu item failed:", err)
+        res.status(500).send({ message: "Could not delete menu item. Please try again." })
+    }
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
