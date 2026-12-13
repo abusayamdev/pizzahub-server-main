@@ -158,9 +158,27 @@ app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
         ]
     }
 
-    const cursor = collections.users.find(query).sort({ createdAt: -1 })
-    const result = await cursor.toArray()
-    res.send(result)
+    const page = Math.max(1, parseInt(req.query.page) || 1)
+    const limit = Math.min(
+        50,
+        Math.max(1, parseInt(req.query.limit) || 10)
+    )
+
+    const total = await collections.users.countDocuments(query)
+    const cursor = collections.users
+        .find(query)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+    const users = await cursor.toArray()
+
+    res.send({
+        users,
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+    })
 })
 
 // Admin only: block or unblock a user. Blocked users are rejected
