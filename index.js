@@ -255,6 +255,100 @@ app.patch("/users/:id/role", verifyToken, verifyAdmin, async (req, res) => {
     res.send(result)
 })
 
+// menuItems related apis
+
+const menuCategories = [
+    "Classic Pizzas",
+    "Vegetarian Pizzas",
+    "Meat Lovers",
+    "Specialty / Gourmet Pizzas",
+    "Sides & Appetizers",
+    "Beverages & Desserts",
+]
+
+const isPremiumActive = (user) =>
+    user.subscriptionPlan === "premium" &&
+    user.subscriptionExpiresAt &&
+    new Date(user.subscriptionExpiresAt) > new Date()
+
+// Vendor only: create a menu item. New items stay pending until
+// an admin approves them. Free vendors can have at most 3
+// published (approved or inactive) items.
+app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { itemName, category, description, price, location, images } = req.body ?? {}
+
+        if (typeof itemName !== "string" || !itemName.trim()) {
+            return res.status(400).send({ message: "Item name is required" })
+        }
+        if (!menuCategories.includes(category)) {
+            return res.status(400).send({ message: "Invalid category" })
+        }
+        if (typeof description !== "string" || !description.trim()) {
+            return res.status(400).send({ message: "Description is required" })
+        }
+        if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
+            return res.status(400).send({ message: "Price must be a number greater than 0" })
+        }
+        if (typeof location !== "string" || !location.trim()) {
+            return res.status(400).send({ message: "Location is required" })
+        }
+        if (
+            !Array.isArray(images) ||
+            images.length === 0 ||
+            images.some((url) => typeof url !== "string" || !url.trim())
+        ) {
+            return res.status(400).send({ message: "At least one image is required" })
+        }
+
+        const vendorId = req.user._id.toString()
+
+        if (!isPremiumActive(req.user)) {
+            const publishedCount = await collections.menuItems.countDocuments({
+                vendorId,
+                status: { $in: ["approved", "inactive"] },
+            })
+            if (publishedCount >= 3) {
+                return res.status(403).send({
+                    message: "Free plan allows up to 3 published items. Upgrade to Premium for unlimited items.",
+                })
+            }
+        }
+
+        const menuItem = {
+            vendorId,
+            itemName: itemName.trim(),
+            category,
+            description: description.trim(),
+            price,
+            location: location.trim(),
+            images,
+            status: "pending",
+            createdAt: new Date(),
+        }
+
+        const result = await collections.menuItems.insertOne(menuItem)
+        res.send(result)
+    } catch (err) {
+        console.error("Create menu item failed:", err)
+        res.status(500).send({ message: "Could not create menu item. Please try again." })
+    }
+})
+
+// Vendor only: the vendor's own items, whatever their status.
+// Defined before /menu-items/:id so "my-items" isn't read as an id.
+app.get("/menu-items/my-items", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const query = { vendorId: req.user._id.toString() }
+        const cursor = collections.menuItems.find(query).sort({ createdAt: -1 })
+        const result = await cursor.toArray()
+        res.send(result)
+    } catch (err) {
+        console.error("Get my menu items failed:", err)
+        res.status(500).send({ message: "Could not load your menu items. Please try again." })
+    }
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
