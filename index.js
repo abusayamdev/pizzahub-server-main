@@ -162,6 +162,30 @@ app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
     res.send(result)
 })
 
+// Admin only: block or unblock a user. Blocked users are rejected
+// by verifyToken, so they lose access to protected routes at once.
+app.patch("/users/:id/block", verifyToken, verifyAdmin, async (req, res) => {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid user id" })
+    }
+    if (typeof req.body?.isBlocked !== "boolean") {
+        return res.status(400).send({ message: "isBlocked must be true or false" })
+    }
+    if (id === req.user._id.toString()) {
+        return res.status(400).send({ message: "You cannot block your own account" })
+    }
+
+    const query = { _id: new ObjectId(id) }
+    const updatedDoc = { $set: { isBlocked: req.body.isBlocked } }
+    const result = await collections.users.updateOne(query, updatedDoc)
+
+    if (result.matchedCount === 0) {
+        return res.status(404).send({ message: "User not found" })
+    }
+    res.send(result)
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
