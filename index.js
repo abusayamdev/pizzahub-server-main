@@ -1198,7 +1198,7 @@ app.post(
     verifyVendor,
     async (req, res) => {
         try {
-            if (!stripe || !process.env.STRIPE_PREMIUM_PRICE_ID) {
+            if (!stripe) {
                 return res.status(500).send({
                     message: "Premium checkout is not configured on the server.",
                 })
@@ -1212,11 +1212,22 @@ app.post(
 
             const checkoutSession = await stripe.checkout.sessions.create({
                 mode: "payment",
+                // Use the configured price when there is one, otherwise
+                // build the one-time Premium price on the fly.
                 line_items: [
-                    {
-                        price: process.env.STRIPE_PREMIUM_PRICE_ID,
-                        quantity: 1,
-                    },
+                    process.env.STRIPE_PREMIUM_PRICE_ID
+                        ? {
+                              price: process.env.STRIPE_PREMIUM_PRICE_ID,
+                              quantity: 1,
+                          }
+                        : {
+                              price_data: {
+                                  currency: "usd",
+                                  product_data: { name: "PizzaHub Premium" },
+                                  unit_amount: 999,
+                              },
+                              quantity: 1,
+                          },
                 ],
                 customer_email: req.user.email,
                 metadata: { vendorId: req.user._id.toString() },
