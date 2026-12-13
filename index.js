@@ -112,6 +112,32 @@ app.get("/health", (req, res) => {
     })
 })
 
+// users related apis
+
+// Only these fields can be changed from the profile page. Role,
+// subscription and blocked status are never taken from the client.
+app.patch("/users/profile", verifyToken, async (req, res) => {
+    const allowedFields = ["name", "image", "businessName"]
+    const updates = {}
+
+    for (const field of allowedFields) {
+        const value = req.body?.[field]
+        if (value === undefined) continue
+        if (typeof value !== "string" || !value.trim()) {
+            return res.status(400).send({ message: `Invalid ${field}` })
+        }
+        updates[field] = value.trim()
+    }
+
+    if (Object.keys(updates).length === 0) {
+        return res.status(400).send({ message: "Nothing to update" })
+    }
+
+    const query = { _id: new ObjectId(req.user._id) }
+    const result = await collections.users.updateOne(query, { $set: updates })
+    res.send(result)
+})
+
 app.listen(port, () => {
     console.log(`PizzaHub server is running on port ${port}`)
 })
