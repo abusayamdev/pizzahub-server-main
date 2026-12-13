@@ -1,0 +1,11 @@
+# dependencies
+/node_modules
+
+# env files (never push secrets)
+.env
+.env.*
+!.env.example
+
+# misc
+.DS_Store
+*.log
