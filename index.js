@@ -13,7 +13,7 @@ const stripe = process.env.STRIPE_SECRET_KEY
   : null;
 
 // middleware
-app.use(cors({ origin: clientUrl }));
+app.use(cors({ origin: clientUrl.split(",").map((o) => o.trim()) }));
 
 // Better Auth stores its user in the singular "user" collection.
 // Business collections follow the same naming idea.
