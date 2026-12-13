@@ -646,6 +646,98 @@ app.delete("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
   }
 });
 
+// Admin only: all menu items for review, with search and
+// status/category filters.
+app.get("/admin/menu-items", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { status, category } = req.query
+        if (status && !["pending", "approved", "rejected", "inactive"].includes(status)) {
+            return res.status(400).send({ message: "Invalid status" })
+        }
+
+        const query = {}
+        if (status) query.status = status
+        if (category) query.category = category
+        if (req.query.search) {
+            query.itemName = { $regex: escapeRegExp(req.query.search), $options: "i" }
+        }
+
+        const cursor = collections.menuItems.find(query).sort({ createdAt: -1 })
+        const items = await cursor.toArray()
+        res.send(await withVendorInfo(items))
+    } catch (err) {
+        console.error("Get admin menu items failed:", err)
+        res.status(500).send({ message: "Could not load menu items. Please try again." })
+    }
+})
+
+// Admin only: change any item's status. Approving checks the
+// vendor's free plan limit before publishing a fourth active item.
+app.patch("/admin/menu-items/:id/status", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const { status } = req.body ?? {}
+        if (!["pending", "approved", "rejected", "inactive"].includes(status)) {
+            return res.status(400).send({ message: "Invalid status" })
+        }
+
+        const item = await collections.menuItems.findOne({ _id: new ObjectId(id) })
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+
+        if (status === "approved" && item.status !== "approved") {
+            const vendor = await collections.users.findOne({
+                _id: new ObjectId(item.vendorId),
+            })
+            if (vendor && !isPremiumActive(vendor)) {
+                const approvedCount = await collections.menuItems.countDocuments({
+                    vendorId: item.vendorId,
+                    status: "approved",
+                    _id: { $ne: item._id },
+                })
+                if (approvedCount >= 3) {
+                    return res.status(403).send({
+                        message: "This vendor is on the free plan and already has 3 active items.",
+                    })
+                }
+            }
+        }
+
+        const result = await collections.menuItems.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { status } }
+        )
+        res.send(result)
+    } catch (err) {
+        console.error("Update menu item status failed:", err)
+        res.status(500).send({ message: "Could not update this item. Please try again." })
+    }
+})
+
+// Admin only: delete any menu item.
+app.delete("/admin/menu-items/:id", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid item id" })
+        }
+
+        const result = await collections.menuItems.deleteOne({ _id: new ObjectId(id) })
+        if (result.deletedCount === 0) {
+            return res.status(404).send({ message: "Menu item not found" })
+        }
+        res.send(result)
+    } catch (err) {
+        console.error("Delete menu item failed:", err)
+        res.status(500).send({ message: "Could not delete this item. Please try again." })
+    }
+})
+
 app.listen(port, () => {
   console.log(`PizzaHub server is running on port ${port}`);
 });
