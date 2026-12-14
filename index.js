@@ -49,6 +49,38 @@ if (connectedClient) {
   collections.transactions = database.collection("transactions");
 }
 
+// Saves the transaction and turns Premium on for 30 days.
+// Returns false when this session was already processed, so a repeated
+// webhook (or a success-page verify) never extends the period twice.
+async function activatePremiumFromCheckout(checkoutSession) {
+  const existing = await collections.transactions.findOne({
+    stripeSessionId: checkoutSession.id,
+  });
+  if (existing) return false;
+
+  await collections.transactions.insertOne({
+    vendorId: checkoutSession.metadata.vendorId,
+    plan: "premium",
+    amount: (checkoutSession.amount_total ?? 0) / 100,
+    currency: checkoutSession.currency ?? "usd",
+    stripeSessionId: checkoutSession.id,
+    stripeSubscriptionId: checkoutSession.subscription ?? null,
+    status: checkoutSession.payment_status,
+    createdAt: new Date(),
+  });
+
+  await collections.users.updateOne(
+    { _id: new ObjectId(checkoutSession.metadata.vendorId) },
+    {
+      $set: {
+        subscriptionPlan: "premium",
+        subscriptionExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      },
+    }
+  );
+  return true;
+}
+
 // Stripe webhook — registered before express.json() because signature
 // verification needs the raw request body. This is the only place that
 // activates Premium; the browser success page never does.
@@ -76,39 +108,30 @@ app.post(
     }
 
     try {
-      if (event.type === "checkout.session.completed") {
-        const checkoutSession = event.data.object;
-        const vendorId = checkoutSession.metadata?.vendorId;
+      // Snapshot events carry the full Checkout Session in data.object.
+      // Thin events only carry a reference to it, so fetch the session
+      // from Stripe in that case and handle both shapes the same way.
+      const eventObject = event.data?.object;
+      const relatedId =
+        eventObject?.related_object?.id || event.related_object?.id;
+      const isCheckoutCompleted =
+        event.type?.includes("checkout.session.completed") ||
+        relatedId?.startsWith("cs_");
 
-        if (checkoutSession.payment_status === "paid" && vendorId) {
-          const existing = await collections.transactions.findOne({
-            stripeSessionId: checkoutSession.id,
-          });
+      if (isCheckoutCompleted) {
+        let checkoutSession =
+          eventObject?.object === "checkout.session" ? eventObject : null;
+        const sessionId = checkoutSession?.id || relatedId;
 
-          if (!existing) {
-            await collections.transactions.insertOne({
-              vendorId,
-              plan: "premium",
-              amount: (checkoutSession.amount_total ?? 0) / 100,
-              currency: checkoutSession.currency ?? "usd",
-              stripeSessionId: checkoutSession.id,
-              stripeSubscriptionId: checkoutSession.subscription ?? null,
-              status: checkoutSession.payment_status,
-              createdAt: new Date(),
-            });
+        if (!checkoutSession && sessionId) {
+          checkoutSession =
+            await stripe.checkout.sessions.retrieve(sessionId);
+        }
 
-            await collections.users.updateOne(
-              { _id: new ObjectId(vendorId) },
-              {
-                $set: {
-                  subscriptionPlan: "premium",
-                  subscriptionExpiresAt: new Date(
-                    Date.now() + 30 * 24 * 60 * 60 * 1000
-                  ),
-                },
-              }
-            );
-          }
+        const vendorId = checkoutSession?.metadata?.vendorId;
+
+        if (checkoutSession?.payment_status === "paid" && vendorId) {
+          await activatePremiumFromCheckout(checkoutSession);
         }
       }
       res.send({ received: true });
@@ -218,16 +241,24 @@ app.patch("/users/profile", verifyToken, async (req, res) => {
 });
 
 // Admin only: list users, optionally search by name/email
-// and filter by role.
+// and filter by role and subscription plan.
 app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
   const role = req.query.role;
   if (role && !["vendor", "customer", "admin"].includes(role)) {
     return res.status(400).send({ message: "Invalid role" });
   }
 
+  const plan = req.query.plan;
+  if (plan && !["premium", "free"].includes(plan)) {
+    return res.status(400).send({ message: "Invalid plan" });
+  }
+
   const query = {};
   if (role) {
     query.role = role;
+  }
+  if (plan) {
+    query.subscriptionPlan = plan;
   }
   if (req.query.search) {
     query.$or = [
@@ -368,6 +399,7 @@ async function withVendorInfo(items) {
                 image: 1,
                 businessName: 1,
                 subscriptionPlan: 1,
+                subscriptionExpiresAt: 1,
               },
             },
           );
@@ -378,6 +410,7 @@ async function withVendorInfo(items) {
               image: found.image,
               businessName: found.businessName,
               subscriptionPlan: found.subscriptionPlan,
+              subscriptionExpiresAt: found.subscriptionExpiresAt,
             };
           }
         }
@@ -1163,6 +1196,7 @@ app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => 
             totalAdmins,
             totalMenuItems,
             totalTransactions,
+            premiumSubscribers,
         ] = await Promise.all([
             collections.users.countDocuments({}),
             collections.users.countDocuments({ role: "vendor" }),
@@ -1170,6 +1204,12 @@ app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => 
             collections.users.countDocuments({ role: "admin" }),
             collections.menuItems.countDocuments({}),
             collections.transactions.countDocuments({}),
+            // Only vendors whose premium period is still running count here.
+            collections.users.countDocuments({
+                role: "vendor",
+                subscriptionPlan: "premium",
+                subscriptionExpiresAt: { $gt: new Date() },
+            }),
         ])
 
         res.send({
@@ -1180,6 +1220,7 @@ app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => 
             totalMenuItems,
             pendingMenuItems: itemsByStatus.pending,
             totalTransactions,
+            premiumSubscribers,
             itemsByStatus,
         })
     } catch (err) {
@@ -1189,6 +1230,78 @@ app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => 
 })
 
 // payments related apis
+
+// Vendor only: the signed-in vendor's own payment history,
+// shown on their subscription page.
+app.get(
+    "/payments/my-transactions",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const cursor = collections.transactions
+                .find({ vendorId: req.user._id.toString() })
+                .sort({ createdAt: -1 })
+            const transactions = await cursor.toArray()
+            res.send(transactions)
+        } catch (err) {
+            console.error("Get my transactions failed:", err)
+            res.status(500).send({
+                message: "Could not load your payment history. Please try again.",
+            })
+        }
+    }
+)
+
+// Vendor only: verify a finished checkout with Stripe and activate
+// Premium. The success page calls this as a safety net — Stripe's own
+// record is retrieved server-side, so it stays trustworthy even when
+// a webhook is delayed or can't reach a local server.
+app.post(
+  "/payments/checkout-verify",
+  verifyToken,
+  verifyVendor,
+  async (req, res) => {
+    try {
+      if (!stripe) {
+        return res
+          .status(500)
+          .send({ message: "Stripe is not configured on the server." });
+      }
+
+      const { sessionId } = req.body ?? {};
+      if (!sessionId || typeof sessionId !== "string") {
+        return res.status(400).send({ message: "Session id is required" });
+      }
+
+      let checkoutSession;
+      try {
+        checkoutSession = await stripe.checkout.sessions.retrieve(sessionId);
+      } catch {
+        return res
+          .status(400)
+          .send({ message: "Could not verify this payment session" });
+      }
+
+      if (checkoutSession.payment_status !== "paid") {
+        return res
+          .status(400)
+          .send({ message: "This payment is not completed yet" });
+      }
+      if (checkoutSession.metadata?.vendorId !== req.user._id.toString()) {
+        return res.status(403).send({ message: "Forbidden" });
+      }
+
+      const created = await activatePremiumFromCheckout(checkoutSession);
+      res.send({ success: true, alreadyProcessed: !created });
+    } catch (err) {
+      console.error("Checkout verify failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not verify this payment. Please try again." });
+    }
+  },
+);
 
 // Vendor only: start a Premium checkout. The vendor id comes from
 // the token, so nobody can create a session for another vendor.
@@ -1259,9 +1372,13 @@ app.get("/transactions", verifyToken, verifyAdmin, async (req, res) => {
     }
 })
 
-app.listen(port, () => {
-  console.log(`PizzaHub server is running on port ${port}`);
-});
+// On Vercel the exported app is invoked per request, so only
+// bind a port when running outside Vercel (local / Render etc).
+if (process.env.VERCEL !== "1") {
+  app.listen(port, () => {
+    console.log(`PizzaHub server is running on port ${port}`);
+  });
+}
 
 export { verifyToken, verifyCustomer, verifyVendor, verifyAdmin };
 
