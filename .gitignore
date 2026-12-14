@@ -6,6 +6,11 @@
 .env.*
 !.env.example
 
+# vercel
+.vercel
+
 # misc
 .DS_Store
+Thumbs.db
+desktop.ini
 *.log
