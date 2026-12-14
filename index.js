@@ -495,8 +495,8 @@ app.get("/menu-items/featured", async (req, res) => {
 });
 
 // Vendor only: create a menu item. New items stay pending until
-// an admin approves them. Free vendors can have at most 3
-// published (approved or inactive) items.
+// an admin approves them. Free vendors can post at most 3 items
+// in total; Premium vendors are unlimited.
 app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
   try {
     const { itemName, category, description, price, location, images } =
@@ -532,14 +532,12 @@ app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
     const vendorId = req.user._id.toString();
 
     if (!isPremiumActive(req.user)) {
-      const publishedCount = await collections.menuItems.countDocuments({
-        vendorId,
-        status: { $in: ["approved", "inactive"] },
-      });
-      if (publishedCount >= 3) {
+      // Free vendors get 3 posts in total, whatever their status.
+      const totalPosts = await collections.menuItems.countDocuments({ vendorId });
+      if (totalPosts >= 3) {
         return res.status(403).send({
           message:
-            "Free plan allows up to 3 published items. Upgrade to Premium for unlimited items.",
+            "Free plan allows up to 3 posts. Upgrade to Premium to publish unlimited items.",
         });
       }
     }
