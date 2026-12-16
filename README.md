@@ -23,9 +23,10 @@ with role-based protection on every protected route.
 Public:
 
 - `GET /menu-items` — approved items with `search`, `category`, `location`,
-  `sort` (price-asc / price-desc) query params
+  `vendorId`, `sort` (price-asc / price-desc) query params plus rating summary
 - `GET /menu-items/featured` — premium vendors' items first, topped up to 6
-- `GET /menu-items/:id` — one approved item
+- `GET /menu-items/:id` — one approved item with its rating average, count and
+  reviews
 - `GET /` and `GET /health` — service check
 
 Protected (signed JWT Bearer token, then a role middleware):
@@ -40,6 +41,11 @@ Protected (signed JWT Bearer token, then a role middleware):
   at 3 active/approved items server-side)
 - `GET /admin/menu-items`, `PATCH /admin/menu-items/:id/status`,
   `DELETE /admin/menu-items/:id` — admin review of submissions
+- `POST /menu-items/:id/reviews` — customer-only item review (1–5 stars,
+  optional comment and up to 3 photos) allowed only after an accepted order;
+  one review per customer per item, submitting again updates it. Reviews are
+  embedded inside the `menuItems` document so the four business collections
+  stay unchanged.
 - `POST /orders`, `GET /orders`, `PATCH /orders/:id/status` — customers
   place/cancel, vendors accept/reject; server derives both ids and
   rejects duplicate active orders for the same item + date

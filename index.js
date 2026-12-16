@@ -395,6 +395,51 @@ const isPremiumActive = (user) =>
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const roundRating = (value) => Math.round(value * 10) / 10;
+
+// Reviews live inside each menu item so the four business collections
+// stay the same. Public lists get only the summary, while the item
+// details endpoint also receives the sanitized review list.
+function itemWithRating(item, { includeReviews = false } = {}) {
+  const reviews = Array.isArray(item.reviews) ? item.reviews : [];
+  const ratingCount =
+    typeof item.ratingCount === "number" ? item.ratingCount : reviews.length;
+  const ratingAvg =
+    typeof item.ratingAvg === "number"
+      ? item.ratingAvg
+      : reviews.length > 0
+        ? roundRating(
+            reviews.reduce((sum, review) => sum + (review.rating ?? 0), 0) /
+              reviews.length,
+          )
+        : 0;
+
+  const { reviews: _reviews, ...rest } = item;
+  const shaped = { ...rest, ratingAvg, ratingCount };
+
+  if (!includeReviews) return shaped;
+
+  shaped.reviews = [...reviews]
+    .sort(
+      (a, b) =>
+        new Date(b.updatedAt ?? b.createdAt ?? 0) -
+        new Date(a.updatedAt ?? a.createdAt ?? 0),
+    )
+    .map((review) => ({
+      _id: review._id?.toString?.() ?? review.id ?? "",
+      customerId: review.customerId,
+      name: review.name,
+      image: review.image ?? null,
+      rating: review.rating,
+      comment: review.comment ?? "",
+      photos: Array.isArray(review.photos) ? review.photos : [],
+      createdAt: review.createdAt,
+      updatedAt: review.updatedAt ?? review.createdAt,
+    }));
+
+  return shaped;
+}
+
 async function withVendorInfo(items) {
   const cache = new Map();
   return Promise.all(
@@ -433,7 +478,7 @@ async function withVendorInfo(items) {
   );
 }
 
-// Public: approved items only, with search, category/location
+// Public: approved items only, with search, category/location/vendor
 // filters and price sorting.
 app.get("/menu-items", async (req, res) => {
   try {
@@ -451,6 +496,12 @@ app.get("/menu-items", async (req, res) => {
     if (req.query.location) {
       query.location = req.query.location;
     }
+    if (req.query.vendorId) {
+      if (!ObjectId.isValid(req.query.vendorId)) {
+        return res.status(400).send({ message: "Invalid vendor id" });
+      }
+      query.vendorId = req.query.vendorId;
+    }
 
     let sort = { createdAt: -1 };
     if (req.query.sort === "price-asc") sort = { price: 1 };
@@ -458,7 +509,9 @@ app.get("/menu-items", async (req, res) => {
 
     const cursor = collections.menuItems.find(query).sort(sort);
     const items = await cursor.toArray();
-    res.send(await withVendorInfo(items));
+    res.send(
+      await withVendorInfo(items.map((item) => itemWithRating(item))),
+    );
   } catch (err) {
     console.error("Get menu items failed:", err);
     res
@@ -497,7 +550,9 @@ app.get("/menu-items/featured", async (req, res) => {
       featured = [...featured, ...fill];
     }
 
-    res.send(await withVendorInfo(featured));
+    res.send(
+      await withVendorInfo(featured.map((item) => itemWithRating(item))),
+    );
   } catch (err) {
     console.error("Get featured menu items failed:", err);
     res
@@ -565,6 +620,9 @@ app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
       location: location.trim(),
       images,
       status: "pending",
+      ratingAvg: 0,
+      ratingCount: 0,
+      reviews: [],
       createdAt: new Date(),
     };
 
@@ -585,7 +643,7 @@ app.get("/menu-items/my-items", verifyToken, verifyVendor, async (req, res) => {
     const query = { vendorId: req.user._id.toString() };
     const cursor = collections.menuItems.find(query).sort({ createdAt: -1 });
     const result = await cursor.toArray();
-    res.send(result);
+    res.send(result.map((item) => itemWithRating(item)));
   } catch (err) {
     console.error("Get my menu items failed:", err);
     res
@@ -608,7 +666,9 @@ app.get("/menu-items/:id", async (req, res) => {
       return res.status(404).send({ message: "Menu item not found" });
     }
 
-    const [result] = await withVendorInfo([item]);
+    const [result] = await withVendorInfo([
+      itemWithRating(item, { includeReviews: true }),
+    ]);
     res.send(result);
   } catch (err) {
     console.error("Get menu item failed:", err);
@@ -617,6 +677,139 @@ app.get("/menu-items/:id", async (req, res) => {
       .send({ message: "Could not load this item. Please try again." });
   }
 });
+
+// Customer only: rate an approved item after an order for it has been
+// accepted. Each customer has one review per item; submitting again
+// updates it. Ratings live inside the menu item document.
+app.post(
+  "/menu-items/:id/reviews",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: "Invalid item id" });
+      }
+
+      const { rating, comment, photos } = req.body ?? {};
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return res
+          .status(400)
+          .send({ message: "Rating must be a whole number from 1 to 5" });
+      }
+      if (comment !== undefined && typeof comment !== "string") {
+        return res.status(400).send({ message: "Invalid comment" });
+      }
+      const cleanComment = (comment ?? "").trim();
+      if (cleanComment.length > 500) {
+        return res
+          .status(400)
+          .send({ message: "Comment can be at most 500 characters" });
+      }
+      if (photos !== undefined && !Array.isArray(photos)) {
+        return res.status(400).send({ message: "Invalid photos" });
+      }
+      const cleanPhotos = photos ?? [];
+      if (cleanPhotos.length > 3) {
+        return res
+          .status(400)
+          .send({ message: "You can attach up to 3 photos" });
+      }
+      if (
+        cleanPhotos.some(
+          (url) => typeof url !== "string" || !/^https?:\/\//i.test(url),
+        )
+      ) {
+        return res.status(400).send({ message: "Invalid photo URL" });
+      }
+
+      const item = await collections.menuItems.findOne({
+        _id: new ObjectId(id),
+      });
+      if (!item || item.status !== "approved") {
+        return res.status(404).send({ message: "Menu item not found" });
+      }
+
+      const customerId = req.user._id.toString();
+      const acceptedOrder = await collections.orders.findOne({
+        customerId,
+        itemId: id,
+        status: "accepted",
+      });
+      if (!acceptedOrder) {
+        return res.status(403).send({
+          message: "You can review this item after your order is accepted.",
+        });
+      }
+
+      const reviews = Array.isArray(item.reviews) ? [...item.reviews] : [];
+      const existingIndex = reviews.findIndex(
+        (review) => review.customerId === customerId,
+      );
+      const now = new Date();
+
+      if (existingIndex >= 0) {
+        reviews[existingIndex] = {
+          ...reviews[existingIndex],
+          name: req.user.name,
+          image: req.user.image ?? null,
+          rating,
+          comment: cleanComment,
+          photos: cleanPhotos,
+          updatedAt: now,
+        };
+      } else {
+        reviews.push({
+          _id: new ObjectId(),
+          customerId,
+          name: req.user.name,
+          image: req.user.image ?? null,
+          rating,
+          comment: cleanComment,
+          photos: cleanPhotos,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      const ratingCount = reviews.length;
+      const ratingAvg = roundRating(
+        reviews.reduce((sum, review) => sum + review.rating, 0) / ratingCount,
+      );
+
+      await collections.menuItems.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { reviews, ratingAvg, ratingCount } },
+      );
+
+      const savedIndex = existingIndex >= 0 ? existingIndex : reviews.length - 1;
+      const savedReview = reviews[savedIndex];
+      res.send({
+        success: true,
+        updated: existingIndex >= 0,
+        ratingAvg,
+        ratingCount,
+        review: {
+          _id: savedReview._id?.toString?.() ?? "",
+          customerId: savedReview.customerId,
+          name: savedReview.name,
+          image: savedReview.image ?? null,
+          rating: savedReview.rating,
+          comment: savedReview.comment ?? "",
+          photos: savedReview.photos ?? [],
+          createdAt: savedReview.createdAt,
+          updatedAt: savedReview.updatedAt,
+        },
+      });
+    } catch (err) {
+      console.error("Submit review failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not save your review. Please try again." });
+    }
+  },
+);
 
 // Vendor only: update own menu item. Status is never changed here —
 // approval stays with the admin, availability uses the route below.
@@ -800,7 +993,9 @@ app.get("/admin/menu-items", verifyToken, verifyAdmin, async (req, res) => {
 
     const cursor = collections.menuItems.find(query).sort({ createdAt: -1 });
     const items = await cursor.toArray();
-    res.send(await withVendorInfo(items));
+    res.send(
+      await withVendorInfo(items.map((item) => itemWithRating(item))),
+    );
   } catch (err) {
     console.error("Get admin menu items failed:", err);
     res
