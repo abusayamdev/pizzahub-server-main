@@ -6,7 +6,8 @@ with role-based protection on every protected route.
 
 **Client repository:** https://github.com/abusayamdev/pizzhub-client
 **Server repository:** https://github.com/abusayamdev/pizzahub-server-main
-**Live site:** _(add your deployed client URL here after deployment)_
+**Live site:** https://pizzahub-sage.vercel.app
+**Server API:** https://pizzahub-server-main.vercel.app
 
 ## Tech stack
 
@@ -15,7 +16,7 @@ with role-based protection on every protected route.
   collections `menuItems`, `orders`, `transactions` (auth collections
   `user`, `session`, `account` are managed by Better Auth on the client)
 - **Payments:** Stripe Checkout + webhook verification (`stripe` package)
-- **Packages:** `express`, `cors`, `dotenv`, `mongodb`, `stripe`
+- **Packages:** `express`, `cors`, `dotenv`, `mongodb`, `stripe`, `jose`
 
 ## API overview
 
@@ -27,7 +28,7 @@ Public:
 - `GET /menu-items/:id` — one approved item
 - `GET /` and `GET /health` — service check
 
-Protected (Bearer session token, then a role middleware):
+Protected (signed JWT Bearer token, then a role middleware):
 
 - `PATCH /users/profile` — name / image / businessName only (role and
   subscription can never be set by the client)
@@ -36,7 +37,7 @@ Protected (Bearer session token, then a role middleware):
 - `POST /menu-items`, `GET /menu-items/my-items`,
   `PATCH /menu-items/:id`, `PATCH /menu-items/:id/status`,
   `DELETE /menu-items/:id` — vendor menu management (free plan is capped
-  at 3 published items server-side)
+  at 3 active/approved items server-side)
 - `GET /admin/menu-items`, `PATCH /admin/menu-items/:id/status`,
   `DELETE /admin/menu-items/:id` — admin review of submissions
 - `POST /orders`, `GET /orders`, `PATCH /orders/:id/status` — customers
@@ -52,12 +53,17 @@ Protected (Bearer session token, then a role middleware):
 
 ## Authentication flow
 
-The client sends the Better Auth session token
-(`Authorization: Bearer <token>`). `verifyToken` looks it up in the
-`session` collection, loads the user onto `req.user` and rejects blocked
-users. `verifyCustomer` / `verifyVendor` / `verifyAdmin` run right after
-it. Ownership and status-transition checks happen inside each route, so
-users can never touch another user's documents by guessing ids.
+The client verifies the Better Auth session on its own server and signs
+a short-lived (15 minute) HS256 JWT with the shared `JWT_SECRET`; it never
+reaches the browser. Every protected request sends it as
+`Authorization: Bearer <token>`. `verifyToken` verifies the signature and
+expiry with `jose` (`jwtVerify`), loads the current user from the `user`
+collection onto `req.user`, and returns 401 for missing, invalid or
+expired tokens (or unknown users) and 403 for blocked accounts. Then
+`verifyCustomer` / `verifyVendor` / `verifyAdmin` run right after it.
+Ownership and status-transition checks happen inside each route, so users
+can never touch another user's documents by guessing ids, and roles are
+always read from the database rather than trusted from the token.
 
 ## Installation & running locally
 
@@ -82,6 +88,7 @@ Variable **names only** — never commit real values.
 | `PORT` | Server port (default 5000) |
 | `MONGODB_URI` | MongoDB connection string |
 | `CLIENT_URL` | Deployed client origin (CORS + Stripe redirects) |
+| `JWT_SECRET` | Shared secret for verifying API JWTs (same as client) |
 | `STRIPE_SECRET_KEY` | Stripe secret key (test mode while developing) |
 | `STRIPE_PREMIUM_PRICE_ID` | One-time Premium price id (`price_...`) |
 | `STRIPE_WEBHOOK_SECRET` | Webhook signing secret (`whsec_...`) |

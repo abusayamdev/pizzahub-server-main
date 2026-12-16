@@ -1,12 +1,16 @@
 import express from "express";
 import cors from "cors";
 import "dotenv/config";
-import { MongoClient, ObjectId } from "mongodb"
+import { MongoClient, ObjectId } from "mongodb";
 import Stripe from "stripe";
+import { jwtVerify } from "jose";
 
 const app = express();
 const port = process.env.PORT || 5000;
 const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+const jwtKey = process.env.JWT_SECRET
+  ? new TextEncoder().encode(process.env.JWT_SECRET)
+  : null;
 
 const stripe = process.env.STRIPE_SECRET_KEY
   ? new Stripe(process.env.STRIPE_SECRET_KEY)
@@ -76,7 +80,7 @@ async function activatePremiumFromCheckout(checkoutSession) {
         subscriptionPlan: "premium",
         subscriptionExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       },
-    }
+    },
   );
   return true;
 }
@@ -100,7 +104,7 @@ app.post(
       event = stripe.webhooks.constructEvent(
         req.body,
         req.headers["stripe-signature"],
-        webhookSecret
+        webhookSecret,
       );
     } catch (err) {
       console.error("Webhook signature verification failed:", err.message);
@@ -124,8 +128,7 @@ app.post(
         const sessionId = checkoutSession?.id || relatedId;
 
         if (!checkoutSession && sessionId) {
-          checkoutSession =
-            await stripe.checkout.sessions.retrieve(sessionId);
+          checkoutSession = await stripe.checkout.sessions.retrieve(sessionId);
         }
 
         const vendorId = checkoutSession?.metadata?.vendorId;
@@ -139,35 +142,44 @@ app.post(
       console.error("Webhook handler failed:", err);
       res.status(500).send({ message: "Webhook handler failed" });
     }
-  }
+  },
 );
 
 app.use(express.json());
 
-// Verifies the Better Auth session token sent by the client, then loads
-// the logged-in user onto req.user. Use it before any protected route.
+// Verifies the signed JWT sent by the client, then loads the current
+// user from the database onto req.user. Invalid or expired tokens get
+// 401; blocked accounts get 403. Use it before any protected route.
 const verifyToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader) {
-    return res.status(401).send({ message: "Unauthorized" });
-  }
-
-  const token = authHeader.split(" ")[1];
+  const token = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
   if (!token) {
     return res.status(401).send({ message: "Unauthorized" });
   }
 
-  if (!collections.sessions || !collections.users) {
+  if (!jwtKey) {
+    console.error("JWT_SECRET is not set; protected routes are unavailable.");
+    return res.status(500).send({ message: "Server auth is not configured" });
+  }
+  if (!collections.users) {
     return res.status(500).send({ message: "Database not connected" });
   }
 
-  const session = await collections.sessions.findOne({ token });
-  if (!session) {
+  let payload;
+  try {
+    ({ payload } = await jwtVerify(token, jwtKey));
+  } catch {
+    return res.status(401).send({ message: "Unauthorized" });
+  }
+
+  if (!payload.sub || !ObjectId.isValid(payload.sub)) {
     return res.status(401).send({ message: "Unauthorized" });
   }
 
   const user = await collections.users.findOne({
-    _id: new ObjectId(session.userId),
+    _id: new ObjectId(payload.sub),
   });
   if (!user) {
     return res.status(401).send({ message: "Unauthorized" });
@@ -495,8 +507,8 @@ app.get("/menu-items/featured", async (req, res) => {
 });
 
 // Vendor only: create a menu item. New items stay pending until
-// an admin approves them. Free vendors can post at most 3 items
-// in total; Premium vendors are unlimited.
+// an admin approves them. Free vendors can have at most 3 active
+// (approved) items; Premium vendors are unlimited.
 app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
   try {
     const { itemName, category, description, price, location, images } =
@@ -532,12 +544,14 @@ app.post("/menu-items", verifyToken, verifyVendor, async (req, res) => {
     const vendorId = req.user._id.toString();
 
     if (!isPremiumActive(req.user)) {
-      // Free vendors get 3 posts in total, whatever their status.
-      const totalPosts = await collections.menuItems.countDocuments({ vendorId });
-      if (totalPosts >= 3) {
+      const activeItems = await collections.menuItems.countDocuments({
+        vendorId,
+        status: "approved",
+      });
+      if (activeItems >= 3) {
         return res.status(403).send({
           message:
-            "Free plan allows up to 3 posts. Upgrade to Premium to publish unlimited items.",
+            "Free plan allows up to 3 active items. Upgrade to Premium to publish unlimited items.",
         });
       }
     }
@@ -1115,141 +1129,173 @@ app.patch("/orders/:id/status", verifyToken, async (req, res) => {
 
 // dashboard overview stats
 
-app.get("/dashboard/customer-stats", verifyToken, verifyCustomer, async (req, res) => {
+app.get(
+  "/dashboard/customer-stats",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
     try {
-        const customerId = req.user._id.toString()
-        const statuses = ["pending", "accepted", "rejected", "cancelled"]
-        const ordersByStatus = {}
+      const customerId = req.user._id.toString();
+      const statuses = ["pending", "accepted", "rejected", "cancelled"];
+      const ordersByStatus = {};
 
-        for (const status of statuses) {
-            ordersByStatus[status] = await collections.orders.countDocuments({
-                customerId,
-                status,
-            })
-        }
+      for (const status of statuses) {
+        ordersByStatus[status] = await collections.orders.countDocuments({
+          customerId,
+          status,
+        });
+      }
 
-        const total = Object.values(ordersByStatus).reduce((sum, n) => sum + n, 0)
-        res.send({ total, ...ordersByStatus, ordersByStatus })
+      const total = Object.values(ordersByStatus).reduce(
+        (sum, n) => sum + n,
+        0,
+      );
+      res.send({ total, ...ordersByStatus, ordersByStatus });
     } catch (err) {
-        console.error("Get customer stats failed:", err)
-        res.status(500).send({ message: "Could not load your stats. Please try again." })
+      console.error("Get customer stats failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not load your stats. Please try again." });
     }
-})
+  },
+);
 
-app.get("/dashboard/vendor-stats", verifyToken, verifyVendor, async (req, res) => {
+app.get(
+  "/dashboard/vendor-stats",
+  verifyToken,
+  verifyVendor,
+  async (req, res) => {
     try {
-        const vendorId = req.user._id.toString()
+      const vendorId = req.user._id.toString();
 
-        const itemStatuses = ["pending", "approved", "rejected", "inactive"]
-        const itemsByStatus = {}
-        for (const status of itemStatuses) {
-            itemsByStatus[status] = await collections.menuItems.countDocuments({
-                vendorId,
-                status,
-            })
-        }
+      const itemStatuses = ["pending", "approved", "rejected", "inactive"];
+      const itemsByStatus = {};
+      for (const status of itemStatuses) {
+        itemsByStatus[status] = await collections.menuItems.countDocuments({
+          vendorId,
+          status,
+        });
+      }
 
-        const orderStatuses = ["pending", "accepted", "rejected", "cancelled"]
-        const ordersByStatus = {}
-        for (const status of orderStatuses) {
-            ordersByStatus[status] = await collections.orders.countDocuments({
-                vendorId,
-                status,
-            })
-        }
+      const orderStatuses = ["pending", "accepted", "rejected", "cancelled"];
+      const ordersByStatus = {};
+      for (const status of orderStatuses) {
+        ordersByStatus[status] = await collections.orders.countDocuments({
+          vendorId,
+          status,
+        });
+      }
 
-        const totalMenuItems = Object.values(itemsByStatus).reduce((sum, n) => sum + n, 0)
-        const totalOrders = Object.values(ordersByStatus).reduce((sum, n) => sum + n, 0)
+      const totalMenuItems = Object.values(itemsByStatus).reduce(
+        (sum, n) => sum + n,
+        0,
+      );
+      const totalOrders = Object.values(ordersByStatus).reduce(
+        (sum, n) => sum + n,
+        0,
+      );
 
-        res.send({
-            totalMenuItems,
-            activeMenuItems: itemsByStatus.approved,
-            pendingOrders: ordersByStatus.pending,
-            acceptedOrders: ordersByStatus.accepted,
-            rejectedOrders: ordersByStatus.rejected,
-            totalOrders,
-            subscriptionPlan: req.user.subscriptionPlan ?? "free",
-            subscriptionExpiresAt: req.user.subscriptionExpiresAt ?? null,
-            itemsByStatus,
-            ordersByStatus,
-        })
+      res.send({
+        totalMenuItems,
+        activeMenuItems: itemsByStatus.approved,
+        pendingOrders: ordersByStatus.pending,
+        acceptedOrders: ordersByStatus.accepted,
+        rejectedOrders: ordersByStatus.rejected,
+        totalOrders,
+        subscriptionPlan: req.user.subscriptionPlan ?? "free",
+        subscriptionExpiresAt: req.user.subscriptionExpiresAt ?? null,
+        itemsByStatus,
+        ordersByStatus,
+      });
     } catch (err) {
-        console.error("Get vendor stats failed:", err)
-        res.status(500).send({ message: "Could not load your stats. Please try again." })
+      console.error("Get vendor stats failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not load your stats. Please try again." });
     }
-})
+  },
+);
 
-app.get("/dashboard/admin-stats", verifyToken, verifyAdmin, async (req, res) => {
+app.get(
+  "/dashboard/admin-stats",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
     try {
-        const itemStatuses = ["pending", "approved", "rejected", "inactive"]
-        const itemsByStatus = {}
-        for (const status of itemStatuses) {
-            itemsByStatus[status] = await collections.menuItems.countDocuments({ status })
-        }
+      const itemStatuses = ["pending", "approved", "rejected", "inactive"];
+      const itemsByStatus = {};
+      for (const status of itemStatuses) {
+        itemsByStatus[status] = await collections.menuItems.countDocuments({
+          status,
+        });
+      }
 
-        const [
-            totalUsers,
-            totalVendors,
-            totalCustomers,
-            totalAdmins,
-            totalMenuItems,
-            totalTransactions,
-            premiumSubscribers,
-        ] = await Promise.all([
-            collections.users.countDocuments({}),
-            collections.users.countDocuments({ role: "vendor" }),
-            collections.users.countDocuments({ role: "customer" }),
-            collections.users.countDocuments({ role: "admin" }),
-            collections.menuItems.countDocuments({}),
-            collections.transactions.countDocuments({}),
-            // Only vendors whose premium period is still running count here.
-            collections.users.countDocuments({
-                role: "vendor",
-                subscriptionPlan: "premium",
-                subscriptionExpiresAt: { $gt: new Date() },
-            }),
-        ])
+      const [
+        totalUsers,
+        totalVendors,
+        totalCustomers,
+        totalAdmins,
+        totalMenuItems,
+        totalTransactions,
+        premiumSubscribers,
+      ] = await Promise.all([
+        collections.users.countDocuments({}),
+        collections.users.countDocuments({ role: "vendor" }),
+        collections.users.countDocuments({ role: "customer" }),
+        collections.users.countDocuments({ role: "admin" }),
+        collections.menuItems.countDocuments({}),
+        collections.transactions.countDocuments({}),
+        // Only vendors whose premium period is still running count here.
+        collections.users.countDocuments({
+          role: "vendor",
+          subscriptionPlan: "premium",
+          subscriptionExpiresAt: { $gt: new Date() },
+        }),
+      ]);
 
-        res.send({
-            totalUsers,
-            totalVendors,
-            totalCustomers,
-            totalAdmins,
-            totalMenuItems,
-            pendingMenuItems: itemsByStatus.pending,
-            totalTransactions,
-            premiumSubscribers,
-            itemsByStatus,
-        })
+      res.send({
+        totalUsers,
+        totalVendors,
+        totalCustomers,
+        totalAdmins,
+        totalMenuItems,
+        pendingMenuItems: itemsByStatus.pending,
+        totalTransactions,
+        premiumSubscribers,
+        itemsByStatus,
+      });
     } catch (err) {
-        console.error("Get admin stats failed:", err)
-        res.status(500).send({ message: "Could not load stats. Please try again." })
+      console.error("Get admin stats failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not load stats. Please try again." });
     }
-})
+  },
+);
 
 // payments related apis
 
 // Vendor only: the signed-in vendor's own payment history,
 // shown on their subscription page.
 app.get(
-    "/payments/my-transactions",
-    verifyToken,
-    verifyVendor,
-    async (req, res) => {
-        try {
-            const cursor = collections.transactions
-                .find({ vendorId: req.user._id.toString() })
-                .sort({ createdAt: -1 })
-            const transactions = await cursor.toArray()
-            res.send(transactions)
-        } catch (err) {
-            console.error("Get my transactions failed:", err)
-            res.status(500).send({
-                message: "Could not load your payment history. Please try again.",
-            })
-        }
+  "/payments/my-transactions",
+  verifyToken,
+  verifyVendor,
+  async (req, res) => {
+    try {
+      const cursor = collections.transactions
+        .find({ vendorId: req.user._id.toString() })
+        .sort({ createdAt: -1 });
+      const transactions = await cursor.toArray();
+      res.send(transactions);
+    } catch (err) {
+      console.error("Get my transactions failed:", err);
+      res.status(500).send({
+        message: "Could not load your payment history. Please try again.",
+      });
     }
-)
+  },
+);
 
 // Vendor only: verify a finished checkout with Stripe and activate
 // Premium. The success page calls this as a safety net — Stripe's own
@@ -1304,71 +1350,71 @@ app.post(
 // Vendor only: start a Premium checkout. The vendor id comes from
 // the token, so nobody can create a session for another vendor.
 app.post(
-    "/payments/create-checkout-session",
-    verifyToken,
-    verifyVendor,
-    async (req, res) => {
-        try {
-            if (!stripe) {
-                return res.status(500).send({
-                    message: "Premium checkout is not configured on the server.",
-                })
-            }
+  "/payments/create-checkout-session",
+  verifyToken,
+  verifyVendor,
+  async (req, res) => {
+    try {
+      if (!stripe) {
+        return res.status(500).send({
+          message: "Premium checkout is not configured on the server.",
+        });
+      }
 
-            if (isPremiumActive(req.user)) {
-                return res.status(400).send({
-                    message: "You already have an active Premium subscription.",
-                })
-            }
+      if (isPremiumActive(req.user)) {
+        return res.status(400).send({
+          message: "You already have an active Premium subscription.",
+        });
+      }
 
-            const checkoutSession = await stripe.checkout.sessions.create({
-                mode: "payment",
-                // Use the configured price when there is one, otherwise
-                // build the one-time Premium price on the fly.
-                line_items: [
-                    process.env.STRIPE_PREMIUM_PRICE_ID
-                        ? {
-                              price: process.env.STRIPE_PREMIUM_PRICE_ID,
-                              quantity: 1,
-                          }
-                        : {
-                              price_data: {
-                                  currency: "usd",
-                                  product_data: { name: "PizzaHub Premium" },
-                                  unit_amount: 999,
-                              },
-                              quantity: 1,
-                          },
-                ],
-                customer_email: req.user.email,
-                metadata: { vendorId: req.user._id.toString() },
-                success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
-                cancel_url: `${clientUrl}/payment/cancel`,
-            })
+      const checkoutSession = await stripe.checkout.sessions.create({
+        mode: "payment",
+        // Use the configured price when there is one, otherwise
+        // build the one-time Premium price on the fly.
+        line_items: [
+          process.env.STRIPE_PREMIUM_PRICE_ID
+            ? {
+                price: process.env.STRIPE_PREMIUM_PRICE_ID,
+                quantity: 1,
+              }
+            : {
+                price_data: {
+                  currency: "usd",
+                  product_data: { name: "PizzaHub Premium" },
+                  unit_amount: 999,
+                },
+                quantity: 1,
+              },
+        ],
+        customer_email: req.user.email,
+        metadata: { vendorId: req.user._id.toString() },
+        success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${clientUrl}/payment/cancel`,
+      });
 
-            res.send({ url: checkoutSession.url })
-        } catch (err) {
-            console.error("Create checkout session failed:", err)
-            res.status(500).send({
-                message: "Could not start checkout. Please try again.",
-            })
-        }
+      res.send({ url: checkoutSession.url });
+    } catch (err) {
+      console.error("Create checkout session failed:", err);
+      res.status(500).send({
+        message: "Could not start checkout. Please try again.",
+      });
     }
-)
+  },
+);
 
 // Admin only: all subscription transactions, newest first.
 app.get("/transactions", verifyToken, verifyAdmin, async (req, res) => {
-    try {
-        const cursor = collections.transactions.find({}).sort({ createdAt: -1 })
-        const transactions = await cursor.toArray()
-        res.send(await withVendorInfo(transactions))
-    } catch (err) {
-        console.error("Get transactions failed:", err)
-        res.status(500).send({
-            message: "Could not load transactions. Please try again.",
-        })
-    }
-})
+  try {
+    const cursor = collections.transactions.find({}).sort({ createdAt: -1 });
+    const transactions = await cursor.toArray();
+    res.send(await withVendorInfo(transactions));
+  } catch (err) {
+    console.error("Get transactions failed:", err);
+    res.status(500).send({
+      message: "Could not load transactions. Please try again.",
+    });
+  }
+});
 
 // On Vercel the exported app is invoked per request, so only
 // bind a port when running outside Vercel (local / Render etc).
