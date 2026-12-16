@@ -811,6 +811,95 @@ app.post(
   },
 );
 
+// favorites related apis
+
+// Customer only: the signed-in customer's favorite item ids, used to
+// fill the heart buttons on menu cards and the item details page.
+app.get("/favorites/ids", verifyToken, verifyCustomer, (req, res) => {
+  const favorites = Array.isArray(req.user.favorites)
+    ? req.user.favorites.filter((id) => typeof id === "string")
+    : [];
+  res.send(favorites);
+});
+
+// Customer only: all of the customer's favorited items that are still
+// approved, enriched with vendor and rating info.
+app.get("/favorites", verifyToken, verifyCustomer, async (req, res) => {
+  try {
+    const favoriteIds = Array.isArray(req.user.favorites)
+      ? req.user.favorites.filter(
+          (id) => typeof id === "string" && ObjectId.isValid(id),
+        )
+      : [];
+    if (favoriteIds.length === 0) {
+      return res.send([]);
+    }
+
+    const items = await collections.menuItems
+      .find({
+        _id: { $in: favoriteIds.map((id) => new ObjectId(id)) },
+        status: "approved",
+      })
+      .toArray();
+    const byId = new Map(items.map((item) => [item._id.toString(), item]));
+    const ordered = favoriteIds
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .map((item) => itemWithRating(item));
+
+    res.send(await withVendorInfo(ordered));
+  } catch (err) {
+    console.error("Get favorites failed:", err);
+    res
+      .status(500)
+      .send({ message: "Could not load your favorites. Please try again." });
+  }
+});
+
+// Customer only: add or remove an approved item from the customer's
+// favorites. Newest favorites are kept first in the user document.
+app.post(
+  "/favorites/:itemId",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    try {
+      const { itemId } = req.params;
+      if (!ObjectId.isValid(itemId)) {
+        return res.status(400).send({ message: "Invalid item id" });
+      }
+
+      const item = await collections.menuItems.findOne({
+        _id: new ObjectId(itemId),
+        status: "approved",
+      });
+      if (!item) {
+        return res.status(404).send({ message: "Menu item not found" });
+      }
+
+      const current = Array.isArray(req.user.favorites)
+        ? req.user.favorites
+        : [];
+      const isFavorite = current.includes(itemId);
+      const nextFavorites = isFavorite
+        ? current.filter((id) => id !== itemId)
+        : [itemId, ...current.filter((id) => id !== itemId)];
+
+      await collections.users.updateOne(
+        { _id: req.user._id },
+        { $set: { favorites: nextFavorites } },
+      );
+
+      res.send({ itemId, isFavorite: !isFavorite });
+    } catch (err) {
+      console.error("Toggle favorite failed:", err);
+      res
+        .status(500)
+        .send({ message: "Could not update favorites. Please try again." });
+    }
+  },
+);
+
 // Vendor only: update own menu item. Status is never changed here —
 // approval stays with the admin, availability uses the route below.
 app.patch("/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {

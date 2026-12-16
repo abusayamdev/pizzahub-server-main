@@ -46,6 +46,9 @@ Protected (signed JWT Bearer token, then a role middleware):
   one review per customer per item, submitting again updates it. Reviews are
   embedded inside the `menuItems` document so the four business collections
   stay unchanged.
+- `GET /favorites/ids`, `GET /favorites`, `POST /favorites/:itemId` —
+  customer wishlist: list favorite item ids/items and toggle one item in the
+  favorite id list stored on the user document
 - `POST /orders`, `GET /orders`, `PATCH /orders/:id/status` — customers
   place/cancel, vendors accept/reject; server derives both ids and
   rejects duplicate active orders for the same item + date
