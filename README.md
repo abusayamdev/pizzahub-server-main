@@ -6,7 +6,7 @@ with role-based protection on every protected route.
 
 **Client repository:** https://github.com/abusayamdev/pizzhub-client
 **Server repository:** https://github.com/abusayamdev/pizzahub-server-main
-**Live site:** https://pizzahub-sage.vercel.app
+**Live site:** https://pizzhub-client.vercel.app/
 **Server API:** https://pizzahub-server-main.vercel.app
 
 ## Tech stack
